@@ -298,6 +298,7 @@ function InputCell({
   cellLabel,
   selectedCellId,
   onSelectCell,
+  showFullNumbers = false,
 }) {
   const [focused, setFocused] = React.useState(false);
   const isSelected = Boolean(cellId && selectedCellId === cellId);
@@ -311,7 +312,7 @@ function InputCell({
         title={title}
         onClick={() => selectCell()}
       >
-        {formatNumber(value, decimals)}
+        {showFullNumbers ? String(value) : formatNumber(value, decimals)}
       </td>
     );
   }
@@ -324,7 +325,15 @@ function InputCell({
       <input
         type="number"
         step="any"
-        value={value === 0 ? "" : focused ? String(value) : num(value).toFixed(decimals)}
+        value={
+          showFullNumbers
+            ? String(value)
+            : value === 0
+              ? ""
+              : focused
+                ? String(value)
+                : num(value).toFixed(decimals)
+        }
         onFocus={() => {
           setFocused(true);
           selectCell();
@@ -348,6 +357,7 @@ function FormulaCell({
   cellLabel,
   selectedCellId,
   onSelectCell,
+  showFullNumbers = false,
 }) {
   const isSelected = Boolean(cellId && selectedCellId === cellId);
   const selectCell = () => {
@@ -361,7 +371,7 @@ function FormulaCell({
       onFocus={selectCell}
       tabIndex={0}
     >
-      {formatNumber(value, decimals)} <span className="fx-tag">fx</span>
+      {showFullNumbers ? String(value) : formatNumber(value, decimals)} <span className="fx-tag">fx</span>
     </td>
   );
 }
@@ -388,6 +398,7 @@ export default function HasilPengolahanNeraca({ user }) {
   const recordsRef = React.useRef(allRecords);
   const [activeSheet, setActiveSheet] = React.useState(SHEETS[0].name);
   const [selectedCell, setSelectedCell] = React.useState(null);
+  const [showFullNumbers, setShowFullNumbers] = React.useState(false);
   const [testMode, setTestMode] = React.useState(false);
   const [testRecords, setTestRecords] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
@@ -619,6 +630,7 @@ export default function HasilPengolahanNeraca({ user }) {
                       cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
                       selectedCellId={selectedCell?.id}
                       onSelectCell={selectCell}
+                      showFullNumbers={showFullNumbers}
                     />
                   ) : (
                     <InputCell
@@ -629,6 +641,7 @@ export default function HasilPengolahanNeraca({ user }) {
                       cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
                       selectedCellId={selectedCell?.id}
                       onSelectCell={selectCell}
+                      showFullNumbers={showFullNumbers}
                       onChange={(value) => handleCellChange(activeSheet, row.year, column.key, value)}
                     />
                   )
@@ -641,6 +654,7 @@ export default function HasilPengolahanNeraca({ user }) {
                     cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
+                    showFullNumbers={showFullNumbers}
                   />
                 ))}
               </tr>
@@ -681,6 +695,7 @@ export default function HasilPengolahanNeraca({ user }) {
                     cellLabel={`${activeSheet} | Tabel 2 | ${row.year} | ${column.key === "bondRate" ? activeMeta.rateLabel : column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
+                    showFullNumbers={showFullNumbers}
                     onChange={(value) => handleCellChange(activeSheet, row.year, column.key, value)}
                   />
                 ))}
@@ -693,6 +708,7 @@ export default function HasilPengolahanNeraca({ user }) {
                     cellLabel={`${activeSheet} | Tabel 2 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
+                    showFullNumbers={showFullNumbers}
                   />
                 ))}
               </tr>
@@ -728,6 +744,7 @@ export default function HasilPengolahanNeraca({ user }) {
                     cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
+                    showFullNumbers={showFullNumbers}
                   />
                 ))}
                 <FormulaCell
@@ -736,6 +753,7 @@ export default function HasilPengolahanNeraca({ user }) {
                   cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | Cek`}
                   selectedCellId={selectedCell?.id}
                   onSelectCell={selectCell}
+                  showFullNumbers={showFullNumbers}
                 />
               </tr>
             ))}
@@ -796,6 +814,7 @@ export default function HasilPengolahanNeraca({ user }) {
                         cellLabel={`${activeSheet} | Tabel I | ${row.year} | ${definition.label}`}
                         selectedCellId={selectedCell?.id}
                         onSelectCell={selectCell}
+                        showFullNumbers={showFullNumbers}
                         onChange={(value) => handleCellChange("Rekap", row.year, {
                           "1. Persediaan awal": "persediaanAwal",
                           Pertumbuhan: "pertumbuhan",
@@ -812,6 +831,7 @@ export default function HasilPengolahanNeraca({ user }) {
                         cellLabel={`${activeSheet} | Tabel I | ${row.year} | ${definition.label}`}
                         selectedCellId={selectedCell?.id}
                         onSelectCell={selectCell}
+                        showFullNumbers={showFullNumbers}
                       />
                     );
                   })}
@@ -859,6 +879,7 @@ export default function HasilPengolahanNeraca({ user }) {
                         cellLabel={`${activeSheet} | Tabel III | ${row.year} | ${definition.label}`}
                         selectedCellId={selectedCell?.id}
                         onSelectCell={selectCell}
+                        showFullNumbers={showFullNumbers}
                         onChange={(value) => handleCellChange("Rekap", row.year, key, value)}
                       />
                     ) : (
@@ -869,6 +890,7 @@ export default function HasilPengolahanNeraca({ user }) {
                         cellLabel={`${activeSheet} | Tabel III | ${row.year} | ${definition.label}`}
                         selectedCellId={selectedCell?.id}
                         onSelectCell={selectCell}
+                        showFullNumbers={showFullNumbers}
                       />
                     );
                   })}
@@ -1046,6 +1068,15 @@ export default function HasilPengolahanNeraca({ user }) {
           <i className="legend-input" /> input manual
           <i className="legend-formula" /> rumus otomatis (fx)
         </span>
+        <button
+          type="button"
+          className={`btn ${showFullNumbers ? "btn-primary" : "btn-secondary"}`}
+          aria-pressed={showFullNumbers}
+          title="Tampilkan angka lengkap atau kembali ke format ringkas pada semua tabel."
+          onClick={() => setShowFullNumbers((current) => !current)}
+        >
+          {showFullNumbers ? "Tampilkan Angka Ringkas" : "Tampilkan Semua Angka"}
+        </button>
       </div>
 
       <div className="hpn-formula-bar" aria-label="Formula bar Timber">
