@@ -52,10 +52,11 @@ const EMPTY_VALUES = FIELDS.reduce((acc, field) => {
   return acc;
 }, {});
 
-const numberFormatter = new Intl.NumberFormat("id-ID", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 3,
-});
+const numberFormatters = {
+  2: new Intl.NumberFormat("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  3: new Intl.NumberFormat("id-ID", { minimumFractionDigits: 3, maximumFractionDigits: 3 }),
+  4: new Intl.NumberFormat("id-ID", { minimumFractionDigits: 4, maximumFractionDigits: 4 }),
+};
 
 function num(value) {
   const numeric = Number(value);
@@ -66,8 +67,10 @@ function round(value) {
   return Math.round(num(value) * 1e6) / 1e6;
 }
 
-function formatNumber(value) {
-  return Number.isFinite(num(value)) ? numberFormatter.format(num(value)) : "—";
+function formatNumber(value, decimals = 2) {
+  return Number.isFinite(num(value))
+    ? (numberFormatters[decimals] || numberFormatters[2]).format(num(value))
+    : "—";
 }
 
 function discountFactor(rate, years) {
@@ -114,20 +117,18 @@ function calculateRegional(valuesByYear) {
     const npv = resourceRent * umurCadangan * faktorDiskon;
     const npvPerStok = fisik.persediaanAkhir > 0 ? (npv / fisik.persediaanAkhir) * 1e6 : 0;
     const skala = npvPerStok / 1e6;
-    const nilaiFisikSebelumnya = previous ? previous.values : EMPTY_VALUES;
-    const stokFisikSebelumnya = previous ? previous.fisik.persediaanAkhir : 0;
     const moneter = previous
       ? {
           persediaanAwal: previous.npv.npv,
-          pertumbuhan: num(nilaiFisikSebelumnya.pertumbuhan) * skala,
-          penanaman: num(nilaiFisikSebelumnya.penanaman) * skala,
-          konversiKerusakan: num(nilaiFisikSebelumnya.konversiKerusakan) * skala,
-          penebangan: num(nilaiFisikSebelumnya.penebangan) * skala,
+          pertumbuhan: num(values.pertumbuhan) * skala,
+          penanaman: num(values.penanaman) * skala,
+          konversiKerusakan: num(values.konversiKerusakan) * skala,
+          penebangan: num(values.penebangan) * skala,
           revaluasi:
-            ((npvPerStok - previous.npv.npvPerStok) * num(nilaiFisikSebelumnya.persediaanAwal)) /
+            ((npvPerStok - previous.npv.npvPerStok) * num(values.persediaanAwal)) /
             1e6,
           stokAkhir: npv,
-          unitRent: stokFisikSebelumnya > 0 ? (npv / stokFisikSebelumnya) * 1000 : 0,
+          unitRent: fisik.persediaanAkhir > 0 ? (npv / fisik.persediaanAkhir) * 1000 : 0,
         }
       : {
           persediaanAwal: 0,
@@ -241,14 +242,14 @@ const PHYSICAL_FORMULA_COLUMNS = [
 ];
 
 const NPV_INPUT_COLUMNS = [
-  { key: "bondRate", label: "Discount Rate" },
+  { key: "bondRate", label: "Discount Rate", decimals: 3 },
   { key: "gos", label: "GOS per unit (Rp/m3)" },
 ];
 
 const NPV_FORMULA_COLUMNS = [
   { key: "resourceRent", label: "Resource Rent (miliar Rp)" },
   { key: "umurCadangan", label: "Umur Cadangan" },
-  { key: "faktorDiskon", label: "Discount Factor" },
+  { key: "faktorDiskon", label: "Discount Factor", decimals: 4 },
   { key: "npv", label: "NPV (miliar Rp)" },
   { key: "npvPerStok", label: "NPV per Stok Akhir (Rp/m3)" },
 ];
@@ -287,24 +288,80 @@ const RECAP_MONETARY_ROWS = [
   { label: "5. Persediaan akhir", get: (row) => row.moneter.stokAkhir },
 ];
 
-function InputCell({ value, editable, onChange, title }) {
-  if (!editable) return <td className="cell-input" title={title}>{formatNumber(value)}</td>;
+function InputCell({
+  value,
+  editable,
+  onChange,
+  title,
+  decimals = 2,
+  cellId,
+  cellLabel,
+  selectedCellId,
+  onSelectCell,
+}) {
+  const [focused, setFocused] = React.useState(false);
+  const isSelected = Boolean(cellId && selectedCellId === cellId);
+  const selectCell = (selectedValue = value) => {
+    if (cellId) onSelectCell?.({ id: cellId, label: cellLabel, value: selectedValue, isFormula: false });
+  };
+  if (!editable) {
+    return (
+      <td
+        className={`cell-input${isSelected ? " cell-selected" : ""}`}
+        title={title}
+        onClick={() => selectCell()}
+      >
+        {formatNumber(value, decimals)}
+      </td>
+    );
+  }
   return (
-    <td className="cell-input" title={title || "Input manual"}>
+    <td
+      className={`cell-input${isSelected ? " cell-selected" : ""}`}
+      title={title || "Input manual"}
+      onClick={() => selectCell()}
+    >
       <input
         type="number"
         step="any"
-        value={value === 0 ? "" : String(value)}
-        onChange={(event) => onChange(event.target.value === "" ? 0 : Number(event.target.value))}
+        value={value === 0 ? "" : focused ? String(value) : num(value).toFixed(decimals)}
+        onFocus={() => {
+          setFocused(true);
+          selectCell();
+        }}
+        onBlur={() => setFocused(false)}
+        onChange={(event) => {
+          const nextValue = event.target.value === "" ? 0 : Number(event.target.value);
+          onChange(nextValue);
+          selectCell(nextValue);
+        }}
       />
     </td>
   );
 }
 
-function FormulaCell({ value, title }) {
+function FormulaCell({
+  value,
+  title,
+  decimals = 2,
+  cellId,
+  cellLabel,
+  selectedCellId,
+  onSelectCell,
+}) {
+  const isSelected = Boolean(cellId && selectedCellId === cellId);
+  const selectCell = () => {
+    if (cellId) onSelectCell?.({ id: cellId, label: cellLabel, value, isFormula: true });
+  };
   return (
-    <td className="cell-formula" title={title || "Dihitung otomatis (fx)"}>
-      {formatNumber(value)} <span className="fx-tag">fx</span>
+    <td
+      className={`cell-formula${isSelected ? " cell-selected" : ""}`}
+      title={title || "Dihitung otomatis (fx)"}
+      onClick={selectCell}
+      onFocus={selectCell}
+      tabIndex={0}
+    >
+      {formatNumber(value, decimals)} <span className="fx-tag">fx</span>
     </td>
   );
 }
@@ -330,6 +387,9 @@ export default function HasilPengolahanNeraca({ user }) {
   const [allRecords, setAllRecords] = React.useState([]);
   const recordsRef = React.useRef(allRecords);
   const [activeSheet, setActiveSheet] = React.useState(SHEETS[0].name);
+  const [selectedCell, setSelectedCell] = React.useState(null);
+  const [testMode, setTestMode] = React.useState(false);
+  const [testRecords, setTestRecords] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -439,16 +499,17 @@ export default function HasilPengolahanNeraca({ user }) {
     };
   }, [refreshKey, setRecords]);
 
+  const sourceRecords = testMode ? testRecords : allRecords;
   const valuesBySheet = React.useMemo(() => {
     const result = new Map();
-    allRecords.forEach((record) => {
+    sourceRecords.forEach((record) => {
       const sheet = String(record.sheet || "");
       const year = Number(record.year);
       if (!result.has(sheet)) result.set(sheet, new Map());
       result.get(sheet).set(year, { ...EMPTY_VALUES, ...(record.values || {}) });
     });
     return result;
-  }, [allRecords]);
+  }, [sourceRecords]);
 
   const regionalRows = React.useMemo(() => {
     const result = {};
@@ -473,12 +534,33 @@ export default function HasilPengolahanNeraca({ user }) {
   const activeVisibleRows = activeRows.filter((row) => DISPLAY_YEARS.includes(row.year));
   const latest = activeVisibleRows[activeVisibleRows.length - 1];
   const dirtyCount = dirty.size;
+  const selectCell = (cell) => setSelectedCell(cell);
 
   const handleCellChange = (sheet, year, field, rawValue) => {
     const value = Number(rawValue);
     if (!Number.isFinite(value)) return;
 
     const yearValue = Number(year);
+    if (testMode) {
+      setTestRecords((previous) => {
+        const index = previous.findIndex(
+          (record) => record.sheet === sheet && Number(record.year) === yearValue
+        );
+        const current =
+          index >= 0
+            ? previous[index]
+            : { sheet, year: yearValue, values: { ...EMPTY_VALUES }, updatedAt: null };
+        const next = {
+          ...current,
+          values: { ...current.values, [field]: value },
+        };
+        return index >= 0
+          ? [...previous.slice(0, index), next, ...previous.slice(index + 1)]
+          : [...previous, next];
+      });
+      return;
+    }
+
     const key = `${sheet}:${yearValue}`;
     const prev = recordsRef.current;
     const index = prev.findIndex(
@@ -533,18 +615,33 @@ export default function HasilPengolahanNeraca({ user }) {
                       key={column.key}
                       value={row.fisik.persediaanAwal}
                       title={`Mengikuti Persediaan Akhir ${row.year - 1}`}
+                      cellId={`fisik:${row.year}:${column.key}`}
+                      cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
+                      selectedCellId={selectedCell?.id}
+                      onSelectCell={selectCell}
                     />
                   ) : (
                     <InputCell
                       key={column.key}
                       value={row.values[column.key]}
                       editable={canEdit}
+                      cellId={`fisik:${row.year}:${column.key}`}
+                      cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
+                      selectedCellId={selectedCell?.id}
+                      onSelectCell={selectCell}
                       onChange={(value) => handleCellChange(activeSheet, row.year, column.key, value)}
                     />
                   )
                 ))}
                 {PHYSICAL_FORMULA_COLUMNS.map((column) => (
-                  <FormulaCell key={column.key} value={row.fisik[column.key]} />
+                  <FormulaCell
+                    key={column.key}
+                    value={row.fisik[column.key]}
+                    cellId={`fisik:${row.year}:${column.key}`}
+                    cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
+                    selectedCellId={selectedCell?.id}
+                    onSelectCell={selectCell}
+                  />
                 ))}
               </tr>
             ))}
@@ -579,11 +676,24 @@ export default function HasilPengolahanNeraca({ user }) {
                     key={column.key}
                     value={row.values[column.key]}
                     editable={canEdit}
+                    decimals={column.decimals}
+                    cellId={`npv:${row.year}:${column.key}`}
+                    cellLabel={`${activeSheet} | Tabel 2 | ${row.year} | ${column.key === "bondRate" ? activeMeta.rateLabel : column.label}`}
+                    selectedCellId={selectedCell?.id}
+                    onSelectCell={selectCell}
                     onChange={(value) => handleCellChange(activeSheet, row.year, column.key, value)}
                   />
                 ))}
                 {NPV_FORMULA_COLUMNS.map((column) => (
-                  <FormulaCell key={column.key} value={row.npv[column.key]} />
+                  <FormulaCell
+                    key={column.key}
+                    value={row.npv[column.key]}
+                    decimals={column.key === "faktorDiskon" && activeSheet !== "Jati Jawa" ? 2 : column.decimals}
+                    cellId={`npv:${row.year}:${column.key}`}
+                    cellLabel={`${activeSheet} | Tabel 2 | ${row.year} | ${column.label}`}
+                    selectedCellId={selectedCell?.id}
+                    onSelectCell={selectCell}
+                  />
                 ))}
               </tr>
             ))}
@@ -611,9 +721,22 @@ export default function HasilPengolahanNeraca({ user }) {
               <tr key={`moneter-${row.year}`}>
                 <th scope="row">{row.year}</th>
                 {MONETARY_FORMULA_COLUMNS.map((column) => (
-                  <FormulaCell key={column.key} value={row.moneter[column.key]} />
+                  <FormulaCell
+                    key={column.key}
+                    value={row.moneter[column.key]}
+                    cellId={`moneter:${row.year}:${column.key}`}
+                    cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | ${column.label}`}
+                    selectedCellId={selectedCell?.id}
+                    onSelectCell={selectCell}
+                  />
                 ))}
-                <FormulaCell value={row.moneter.cek} />
+                <FormulaCell
+                  value={row.moneter.cek}
+                  cellId={`moneter:${row.year}:cek`}
+                  cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | Cek`}
+                  selectedCellId={selectedCell?.id}
+                  onSelectCell={selectCell}
+                />
               </tr>
             ))}
           </tbody>
@@ -669,6 +792,10 @@ export default function HasilPengolahanNeraca({ user }) {
                         key={row.year}
                         value={physicalEditable(row, row.year, definition.get)}
                         editable={canEdit}
+                        cellId={`rekap-fisik:${row.year}:${definition.label}`}
+                        cellLabel={`${activeSheet} | Tabel I | ${row.year} | ${definition.label}`}
+                        selectedCellId={selectedCell?.id}
+                        onSelectCell={selectCell}
                         onChange={(value) => handleCellChange("Rekap", row.year, {
                           "1. Persediaan awal": "persediaanAwal",
                           Pertumbuhan: "pertumbuhan",
@@ -678,7 +805,14 @@ export default function HasilPengolahanNeraca({ user }) {
                         }[definition.label], value)}
                       />
                     ) : (
-                      <FormulaCell key={row.year} value={definition.get(row)} />
+                      <FormulaCell
+                        key={row.year}
+                        value={definition.get(row)}
+                        cellId={`rekap-fisik:${row.year}:${definition.label}`}
+                        cellLabel={`${activeSheet} | Tabel I | ${row.year} | ${definition.label}`}
+                        selectedCellId={selectedCell?.id}
+                        onSelectCell={selectCell}
+                      />
                     );
                   })}
                 </tr>
@@ -721,10 +855,21 @@ export default function HasilPengolahanNeraca({ user }) {
                         key={row.year}
                         value={record ? record[key] : 0}
                         editable={canEdit}
+                        cellId={`rekap-moneter:${row.year}:${definition.label}`}
+                        cellLabel={`${activeSheet} | Tabel III | ${row.year} | ${definition.label}`}
+                        selectedCellId={selectedCell?.id}
+                        onSelectCell={selectCell}
                         onChange={(value) => handleCellChange("Rekap", row.year, key, value)}
                       />
                     ) : (
-                      <FormulaCell key={row.year} value={definition.get(row)} />
+                      <FormulaCell
+                        key={row.year}
+                        value={definition.get(row)}
+                        cellId={`rekap-moneter:${row.year}:${definition.label}`}
+                        cellLabel={`${activeSheet} | Tabel III | ${row.year} | ${definition.label}`}
+                        selectedCellId={selectedCell?.id}
+                        onSelectCell={selectCell}
+                      />
                     );
                   })}
                 </tr>
@@ -773,33 +918,63 @@ export default function HasilPengolahanNeraca({ user }) {
           </div>
           <div className="hpn-header-actions">
             <span
-              className={`hpn-save-status${saveError ? " error" : saving ? " saving" : dirtyCount ? " pending" : ""}`}
-              title={lastSavedAt ? `Tersimpan terakhir: ${lastSavedAt}` : "Perubahan disimpan otomatis ke MySQL"}
+              className={`hpn-save-status${testMode ? " testing" : saveError ? " error" : saving ? " saving" : dirtyCount ? " pending" : ""}`}
+              title={testMode
+                ? "Perubahan mode uji hanya berlaku sementara di browser ini dan tidak disimpan ke database."
+                : lastSavedAt
+                  ? `Tersimpan terakhir: ${lastSavedAt}`
+                  : "Perubahan disimpan otomatis ke MySQL"}
             >
-              {saveError
-                ? "Gagal menyimpan ke database"
-                : saving
-                  ? "Menyimpan ke database..."
-                  : dirtyCount
-                    ? "Menunggu simpan otomatis"
-                    : "Tersimpan di database"}
+              {testMode
+                ? "Mode uji — tidak disimpan"
+                : saveError
+                  ? "Gagal menyimpan ke database"
+                  : saving
+                    ? "Menyimpan ke database..."
+                    : dirtyCount
+                      ? "Menunggu simpan otomatis"
+                      : "Tersimpan di database"}
             </span>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                if (dirtyCount) {
-                  flushPending().finally(() => setRefreshKey((key) => key + 1));
-                } else {
-                  setRefreshKey((key) => key + 1);
-                }
-              }}
-              disabled={loading || saving}
-            >
-              <IconRotate size={14} />
-              {loading ? "Memuat..." : "Muat Ulang"}
-            </button>
             {canEdit && (
+              <button
+                type="button"
+                className={`btn ${testMode ? "btn-primary" : "btn-secondary"}`}
+                title="Mode uji memakai data sementara dan tidak mengubah database."
+                onClick={() => {
+                  if (testMode) {
+                    setTestMode(false);
+                    setTestRecords([]);
+                    setSelectedCell(null);
+                    setRefreshKey((key) => key + 1);
+                  } else {
+                    setTestRecords([]);
+                    setSelectedCell(null);
+                    setTestMode(true);
+                  }
+                }}
+                disabled={loading || saving || (!testMode && dirtyCount > 0)}
+              >
+                {testMode ? "Keluar Mode Uji" : "Mode Uji Kosong"}
+              </button>
+            )}
+            {!testMode && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  if (dirtyCount) {
+                    flushPending().finally(() => setRefreshKey((key) => key + 1));
+                  } else {
+                    setRefreshKey((key) => key + 1);
+                  }
+                }}
+                disabled={loading || saving}
+              >
+                <IconRotate size={14} />
+                {loading ? "Memuat..." : "Muat Ulang"}
+              </button>
+            )}
+            {canEdit && !testMode && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -813,6 +988,16 @@ export default function HasilPengolahanNeraca({ user }) {
           </div>
         </div>
       </header>
+
+      {testMode && (
+        <div className="hpn-test-mode-banner" role="status">
+          <IconAlert size={16} />
+          <span>
+            <b>Mode uji aktif.</b> Data dimulai kosong, rumus tetap berjalan, dan perubahan hanya sementara di browser ini.
+            Keluar dari mode uji atau muat ulang halaman untuk membuang data uji dan kembali ke data database.
+          </span>
+        </div>
+      )}
 
       {!canEdit && (
         <div className="hpn-info-banner">
@@ -843,7 +1028,10 @@ export default function HasilPengolahanNeraca({ user }) {
             role="tab"
             aria-selected={sheet.name === activeSheet}
             className={`hpn-sheet-tab${sheet.name === activeSheet ? " active" : ""}`}
-            onClick={() => setActiveSheet(sheet.name)}
+            onClick={() => {
+              setActiveSheet(sheet.name);
+              setSelectedCell(null);
+            }}
           >
             {sheet.name}
           </button>
@@ -858,6 +1046,25 @@ export default function HasilPengolahanNeraca({ user }) {
           <i className="legend-input" /> input manual
           <i className="legend-formula" /> rumus otomatis (fx)
         </span>
+      </div>
+
+      <div className="hpn-formula-bar" aria-label="Formula bar Timber">
+        <span className="hpn-formula-cell-name">
+          {selectedCell ? selectedCell.label : "Sel aktif"}
+        </span>
+        <span className={`hpn-formula-icon${selectedCell?.isFormula ? " formula" : ""}`} aria-hidden="true">
+          fx
+        </span>
+        <div className="hpn-formula-value" aria-live="polite">
+          {selectedCell ? (
+            <>
+              <small>Nilai lengkap</small>
+              <code>{String(selectedCell.value)}</code>
+            </>
+          ) : (
+            <span>Pilih sel pada tabel untuk melihat angka lengkap</span>
+          )}
+        </div>
       </div>
 
       <section className="hpn-summary" aria-label="Ringkasan hasil Timber">
