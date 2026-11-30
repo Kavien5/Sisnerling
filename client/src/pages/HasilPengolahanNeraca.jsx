@@ -28,6 +28,7 @@ const REGIONAL_SHEETS = SHEETS.filter((sheet) => sheet.kind === "regional").map(
 const REGIONAL_YEARS = Array.from({ length: 17 }, (_, index) => 2008 + index);
 const NATIONAL_YEARS = Array.from({ length: 35 }, (_, index) => 1990 + index);
 const DISPLAY_YEARS = [2020, 2021, 2022, 2023, 2024];
+const OPENING_STOCK_ENTRY_YEAR = 2020;
 
 const FIELDS = [
   "persediaanAwal",
@@ -101,8 +102,11 @@ function physicalFromValues(values, previous) {
 function calculateRegional(valuesByYear) {
   const rows = [];
   REGIONAL_YEARS.forEach((year, index) => {
-    const values = valuesByYear.get(year) || EMPTY_VALUES;
     const previous = index > 0 ? rows[index - 1] : null;
+    const values = { ...EMPTY_VALUES, ...(valuesByYear.get(year) || {}) };
+    if (year > OPENING_STOCK_ENTRY_YEAR && previous) {
+      values.persediaanAwal = previous.fisik.persediaanAkhir;
+    }
     const fisik = physicalFromValues(values, previous);
     const resourceRent = (num(values.gos) * fisik.penebangan) / 1e6;
     const umurCadangan = fisik.perkiraanCadangan;
@@ -505,7 +509,7 @@ export default function HasilPengolahanNeraca({ user }) {
       <Panel
         icon={<IconTable size={17} />}
         title={`Tabel 1. Neraca Fisik ${activeSheet} (000m3)`}
-        description="Sel putih diisi manual. Persediaan akhir, perkiraan cadangan, dan laju dihitung otomatis."
+        description="Persediaan Awal 2020 diisi manual; tahun berikutnya mengikuti Persediaan Akhir tahun lalu. Persediaan akhir, perkiraan cadangan, dan laju dihitung otomatis."
       >
         <table className="spreadsheet-grid timber-grid">
           <thead>
@@ -524,12 +528,20 @@ export default function HasilPengolahanNeraca({ user }) {
               <tr key={`fisik-${row.year}`}>
                 <th scope="row">{row.year}</th>
                 {PHYSICAL_INPUT_COLUMNS.map((column) => (
-                  <InputCell
-                    key={column.key}
-                    value={row.values[column.key]}
-                    editable={canEdit}
-                    onChange={(value) => handleCellChange(activeSheet, row.year, column.key, value)}
-                  />
+                  column.key === "persediaanAwal" && row.year > OPENING_STOCK_ENTRY_YEAR ? (
+                    <FormulaCell
+                      key={column.key}
+                      value={row.fisik.persediaanAwal}
+                      title={`Mengikuti Persediaan Akhir ${row.year - 1}`}
+                    />
+                  ) : (
+                    <InputCell
+                      key={column.key}
+                      value={row.values[column.key]}
+                      editable={canEdit}
+                      onChange={(value) => handleCellChange(activeSheet, row.year, column.key, value)}
+                    />
+                  )
                 ))}
                 {PHYSICAL_FORMULA_COLUMNS.map((column) => (
                   <FormulaCell key={column.key} value={row.fisik[column.key]} />
