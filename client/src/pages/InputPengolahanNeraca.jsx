@@ -23,6 +23,12 @@ import {
 import Logo from "../components/Logo.jsx";
 import "./InputPengolahanNeraca.css";
 
+const OPENING_STOCK_ENTRY_YEAR = "2020";
+
+function isOpeningStockAutoYear(year, yearIndex) {
+  return yearIndex > 0 && String(year) !== OPENING_STOCK_ENTRY_YEAR;
+}
+
 function formatNumber(val, decimals = 1) {
   if (val === null || val === undefined || isNaN(val)) {
     return (0).toFixed(decimals);
@@ -72,7 +78,9 @@ function recalculateLocal(data) {
       const yr = years[i];
       const prevYr = i > 0 ? years[i - 1] : null;
 
-      if (i > 0 && prevYr) {
+      if (isOpeningStockAutoYear(yr, i) && prevYr) {
+        phys.persediaanAwal[yr] = phys.persediaanAkhir[prevYr] !== undefined ? phys.persediaanAkhir[prevYr] : 0;
+      } else if (i > 0 && prevYr && phys.persediaanAwal[yr] === undefined) {
         phys.persediaanAwal[yr] = phys.persediaanAkhir[prevYr] !== undefined ? phys.persediaanAkhir[prevYr] : 0;
       }
 
@@ -240,8 +248,8 @@ const PHYSICAL_ROWS = [
     label: "1. Persediaan Awal",
     satuan: "000 MÂ³",
     decimals: 1,
-    isFormula: (isNational, yIdx) => isNational || yIdx > 0,
-    tooltip: () => "Tahun pertama = Input awal; Tahun berikutnya = Persediaan Akhir Tahun Lalu",
+    isFormula: (isNational, yIdx, year) => isNational || isOpeningStockAutoYear(year, yIdx),
+    tooltip: () => "Tahun awal dan 2020 = input; tahun lainnya = Persediaan Akhir Tahun Lalu",
   },
   {
     id: "pertumbuhan",
@@ -656,8 +664,9 @@ export default function InputPengolahanNeraca() {
     const clean = quickFillVal.trim();
     if (!clean) return;
     const num = parseInputValue(clean);
-    const nextDraft = {};
-    (data?.years || []).forEach((y) => {
+    const nextDraft = { ...rowDraftValues };
+    (data?.years || []).forEach((y, yIdx) => {
+      if (activeInputRow?.id === "persediaanAwal" && isOpeningStockAutoYear(y, yIdx)) return;
       nextDraft[y] = String(num);
     });
     setRowDraftValues(nextDraft);
@@ -839,7 +848,10 @@ export default function InputPengolahanNeraca() {
     const updatedData = JSON.parse(JSON.stringify(data));
     const yearsList = data.years || [];
 
-    yearsList.forEach((y) => {
+    yearsList.forEach((y, yIdx) => {
+      if (!activeInputRow.isPenunjang &&
+        activeInputRow.id === "persediaanAwal" &&
+        isOpeningStockAutoYear(y, yIdx)) return;
       const raw = rowDraftValues[y];
       const clean = parseInputValue(raw);
       if (activeInputRow.isPenunjang) {
@@ -1365,7 +1377,7 @@ export default function InputPengolahanNeraca() {
       {rows.map((def) => {
         const trClass = def.isTotal ? "row-total" : def.isRate ? "row-rate" : "";
         const series = sh[source][def.id] || {};
-        const firstFormula = def.isFormula ? def.isFormula(isNational, 0) : true;
+        const firstFormula = def.isFormula ? def.isFormula(isNational, 0, years[0]) : true;
         return (
           <tr key={def.id} className={trClass}>
             <td className="col-indicator">{def.label}</td>
@@ -1394,7 +1406,7 @@ export default function InputPengolahanNeraca() {
             </td>
             {years.map((y, yIdx) => {
               const val = series[y] || 0;
-              const isFormula = def.isFormula ? def.isFormula(isNational, yIdx) : true;
+              const isFormula = def.isFormula ? def.isFormula(isNational, yIdx, y) : true;
               if (isFormula) {
                 return (
                   <td key={y} className="cell-formula" title={typeof def.tooltip === "function" ? def.tooltip(isNational) : def.tooltip}>
@@ -1943,12 +1955,17 @@ export default function InputPengolahanNeraca() {
                 </div>
               </div>
               <p style={{ margin: "0.4rem 0 0", fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                Ketik angka untuk tahun yang ingin diubah. Gunakan <b>Isi Cepat</b> bila ingin mengisi seluruh tahun dengan angka yang sama sekaligus. Tekan tombol <b>Simpan Data &amp; Hitung Neraca</b> untuk menerapkan ke tabel dan menghitung formula real-time.
+                Ketik angka pada tahun input. {activeInputRow.id === "persediaanAwal"
+                  ? <>Persediaan Awal hanya dapat diinput pada tahun awal dan 2020; tahun lainnya mengikuti Persediaan Akhir tahun sebelumnya. </>
+                  : <>Gunakan <b>Isi Cepat</b> bila ingin mengisi seluruh tahun dengan angka yang sama sekaligus. </>}
+                Tekan tombol <b>Simpan Data &amp; Hitung Neraca</b> untuk menerapkan ke tabel dan menghitung formula real-time.
               </p>
             </div>
 
             <div className="ipn-modal-quickfill">
-              <span className="ipn-modal-quickfill-label">Isi Cepat (Semua Tahun):</span>
+              <span className="ipn-modal-quickfill-label">
+                Isi Cepat ({activeInputRow.id === "persediaanAwal" ? "Tahun Input" : "Semua Tahun"}):
+              </span>
               <input
                 type="text"
                 inputMode="decimal"
@@ -1968,7 +1985,9 @@ export default function InputPengolahanNeraca() {
                 className="btn btn-secondary"
                 style={{ padding: "0.38rem 0.75rem", fontSize: "0.8rem" }}
                 onClick={applyQuickFill}
-                title="Terapkan nilai ini ke semua kotak tahun di bawah"
+                title={activeInputRow.id === "persediaanAwal"
+                  ? "Terapkan nilai ini hanya ke tahun input Persediaan Awal"
+                  : "Terapkan nilai ini ke semua kotak tahun di bawah"}
               >
                 <IconCheck size={12} /> Terapkan ke Semua Tahun
               </button>
@@ -1976,14 +1995,14 @@ export default function InputPengolahanNeraca() {
 
             <div className="ipn-modal-years-grid">
               {(data?.years || []).map((y, yIdx) => {
-                const isPersediaanAwalAuto = activeInputRow.id === "persediaanAwal" && yIdx > 0;
+                const isPersediaanAwalAuto = activeInputRow.id === "persediaanAwal" && isOpeningStockAutoYear(y, yIdx);
                 return (
                   <div key={y} className={`ipn-modal-year-card${isPersediaanAwalAuto ? " is-auto" : ""}`}>
                     <div className="ipn-modal-year-header">
                       <span className="ipn-modal-year-title">{y}</span>
                       {activeInputRow.id === "persediaanAwal" && (
                         <span className="ipn-modal-year-tag">
-                          {yIdx === 0 ? "Tahun Awal" : "fx Otomatis"}
+                          {isPersediaanAwalAuto ? "fx Otomatis" : "Input"}
                         </span>
                       )}
                     </div>
@@ -1992,6 +2011,7 @@ export default function InputPengolahanNeraca() {
                         type="text"
                         inputMode="decimal"
                         className="ipn-modal-year-input"
+                        disabled={isPersediaanAwalAuto}
                         value={rowDraftValues[y] !== undefined ? rowDraftValues[y] : ""}
                         onChange={(e) => {
                           const val = e.target.value;

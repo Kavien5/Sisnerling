@@ -5,6 +5,7 @@ const { requireRole } = require("./auth");
 const ExcelJS = require("exceljs");
 
 const REGIONAL_SHEETS = ["Jati Jawa", "Rimba Jawa", "Rimba Luar Jawa"];
+const OPENING_STOCK_ENTRY_YEAR = "2020";
 const TIMBER_SHEETS = [
   "Jati Jawa",
   "Rimba Jawa",
@@ -66,6 +67,10 @@ const REGIONAL_ROW_SECTION = {
   penebangan: "physical",
   unitRent: "rent",
 };
+
+function isOpeningStockAutoYear(year, yearIndex) {
+  return yearIndex > 0 && String(year) !== OPENING_STOCK_ENTRY_YEAR;
+}
 
 // Pemetaan label baris pada workbook LK Neraca Hutan asli (format lama) ke id
 // baris input internal. "STOP" menandai mulai blok Neraca Moneter yang barisnya
@@ -238,9 +243,11 @@ function calculateRegionalSheet(sheetData) {
     const yr = years[i];
     const prevYr = i > 0 ? years[i - 1] : null;
 
-    if (i > 0 && prevYr) {
+    if (isOpeningStockAutoYear(yr, i) && prevYr) {
       phys.persediaanAwal[yr] = phys.persediaanAkhir[prevYr] !== undefined ? phys.persediaanAkhir[prevYr] : 0;
-    } else {
+    } else if (i > 0 && prevYr && phys.persediaanAwal[yr] === undefined) {
+      phys.persediaanAwal[yr] = phys.persediaanAkhir[prevYr] !== undefined ? phys.persediaanAkhir[prevYr] : 0;
+    } else if (i === 0 || phys.persediaanAwal[yr] === null || phys.persediaanAwal[yr] === "") {
       phys.persediaanAwal[yr] = parseFloat(phys.persediaanAwal[yr]) || 0;
     }
 
