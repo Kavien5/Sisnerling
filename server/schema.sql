@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS statistical_module_state (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Riwayat perubahan rumus sel statistik. Menyimpan rumus & hasil lama sebagai
--- backup sehingga Super Admin dapat memulihkannya lewat dialog editor rumus.
+-- backup sehingga Admin dapat memulihkannya lewat dialog editor rumus.
 CREATE TABLE IF NOT EXISTS statistical_formula_history (
   id INT AUTO_INCREMENT PRIMARY KEY,
   sheet_id INT NOT NULL,
@@ -187,10 +187,60 @@ CREATE TABLE IF NOT EXISTS users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   nama VARCHAR(150) NOT NULL,
   email VARCHAR(190) NOT NULL UNIQUE,
+  nip VARCHAR(18) NULL,
+  role ENUM('user','user_entry','admin') NOT NULL DEFAULT 'user',
   avatar MEDIUMTEXT NULL,
   password_hash VARCHAR(255) NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_users_nip (nip)
 ) ENGINE=InnoDB;
+
+-- Workflow pekerjaan input Neraca. Berbeda dari admin_assignment_scopes yang
+-- hanya membatasi izin spreadsheet, tugas ini mengikat user ke dataset JSON.
+CREATE TABLE IF NOT EXISTS neraca_tasks (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  assignee_id INT NULL,
+  assignee_name VARCHAR(150) NOT NULL,
+  created_by INT NULL,
+  reviewed_by INT NULL,
+  dataset_id VARCHAR(64) NOT NULL,
+  dataset_name VARCHAR(150) NOT NULL,
+  title VARCHAR(180) NOT NULL,
+  description TEXT NOT NULL,
+  deadline_at DATETIME NOT NULL,
+  status ENUM('not_started','in_progress','submitted','revision_requested','completed')
+    NOT NULL DEFAULT 'not_started',
+  review_note TEXT NULL,
+  started_at DATETIME NULL,
+  submitted_at DATETIME NULL,
+  reviewed_at DATETIME NULL,
+  completed_at DATETIME NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_neraca_tasks_assignee (assignee_id, status, deadline_at),
+  KEY idx_neraca_tasks_dataset (dataset_id),
+  KEY idx_neraca_tasks_status (status, updated_at),
+  CONSTRAINT fk_neraca_tasks_assignee FOREIGN KEY (assignee_id)
+    REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_neraca_tasks_creator FOREIGN KEY (created_by)
+    REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_neraca_tasks_reviewer FOREIGN KEY (reviewed_by)
+    REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  conversation_user_id INT NULL,
+  sender_id INT NOT NULL,
+  message TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_chat_conversation (conversation_user_id, id),
+  KEY idx_chat_sender (sender_id),
+  CONSTRAINT fk_chat_conversation_user FOREIGN KEY (conversation_user_id)
+    REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_chat_sender FOREIGN KEY (sender_id)
+    REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Audit log: catatan seluruh aktivitas penting pengguna (siapa, apa, kapan,
 -- terhadap data apa, dan perubahan sebelum/sesudah bila ada).
@@ -205,6 +255,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   new_data JSON NULL,
   ip_address VARCHAR(45) NULL,
   user_agent VARCHAR(300) NULL,
+  is_saved TINYINT(1) NOT NULL DEFAULT 0,
   is_archived TINYINT(1) NOT NULL DEFAULT 0,
   archived_at TIMESTAMP NULL,
   archived_by INT NULL,
@@ -386,6 +437,26 @@ CREATE TABLE IF NOT EXISTS nilai_variabel_revisi (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   KEY idx_nvr_nilai (nilai_id),
   FOREIGN KEY (nilai_id) REFERENCES nilai_variabel(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hasil_pengolahan_timber (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  sheet VARCHAR(64) NOT NULL,
+  tahun INT NOT NULL,
+  nilai JSON NOT NULL,
+  updated_by INT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_hasil_timber (sheet, tahun),
+  KEY idx_hasil_timber_sheet (sheet),
+  FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS neraca_hutan_state (
+  state_key VARCHAR(64) NOT NULL PRIMARY KEY,
+  state_json LONGTEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO kategori (id, nama_kategori, deskripsi) VALUES

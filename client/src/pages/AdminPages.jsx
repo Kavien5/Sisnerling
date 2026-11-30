@@ -7,17 +7,18 @@ import { loadFiles } from "../excelStorage.js";
 import { workbookToSheetsProgressive, detectSheetLayout } from "../excelImportUtil.js";
 import { colName, evaluateGrid, createExternalResolverHook } from "../spreadsheet.js";
 import Dropdown from "../components/Dropdown.jsx";
+import "./AdminMaintenance.css";
 
 const ROLE_BADGE = {
   user: { background: "#eef2ff", color: "#4338ca" },
-  admin: { background: "#ecfdf5", color: "#047857" },
-  super_admin: { background: "#fef3c7", color: "#b45309" },
+  user_entry: { background: "#ecfdf5", color: "#047857" },
+  admin: { background: "#fef3c7", color: "#b45309" },
 };
 
 const AVATAR_BG = {
   user: { background: "#e0e7ff", color: "#4338ca" },
-  admin: { background: "#d1fae5", color: "#047857" },
-  super_admin: { background: "#fde68a", color: "#b45309" },
+  user_entry: { background: "#d1fae5", color: "#047857" },
+  admin: { background: "#fde68a", color: "#b45309" },
 };
 
 function initials(nama) {
@@ -36,15 +37,15 @@ const ROLE_INFO = {
     text: "#4338ca",
     desc: "Hanya bisa melihat data. Tidak dapat menambah, mengubah, atau menghapus data.",
   },
-  admin: {
+  user_entry: {
     ring: "#ecfdf5",
     text: "#047857",
-    desc: "Bisa menambah & mengubah data, tetapi hanya pada tabel yang ditugaskan kepadanya.",
+    desc: "Bisa menginput & mengubah data sesuai penugasan, tanpa akses mengelola akun atau pengaturan sistem.",
   },
-  super_admin: {
+  admin: {
     ring: "#fef3c7",
     text: "#b45309",
-    desc: "Akses penuh ke seluruh sistem, termasuk mengelola semua tabel dan seluruh akun pengguna.",
+    desc: "Kontrol penuh atas seluruh sistem, termasuk mengelola data, akun, dan pengaturan.",
   },
 };
 
@@ -95,6 +96,22 @@ function Toggle({ value, onChange }) {
       style={{ width: 18, height: 18, cursor: "pointer" }}
     />
   );
+}
+
+const NERACA_TASK_STATUS = {
+  not_started: { label: "Belum dimulai", className: "pending" },
+  in_progress: { label: "Sedang dikerjakan", className: "progress" },
+  submitted: { label: "Menunggu verifikasi", className: "submitted" },
+  revision_requested: { label: "Perlu revisi", className: "revision" },
+  completed: { label: "Selesai", className: "completed" },
+};
+
+function formatTaskDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
 }
 
 // Kontrol zoom tampilan untuk pratinjau Penugasan. Hanya mengubah skala visual
@@ -183,11 +200,12 @@ const CHECK_ICON = (
   </svg>
 );
 
-function PasswordField({ value, onChange, placeholder, disabled }) {
+function PasswordField({ id, value, onChange, placeholder, disabled }) {
   const [show, setShow] = React.useState(false);
   return (
     <div className="password-field">
       <input
+        id={id}
         className="form-control"
         type={show ? "text" : "password"}
         value={value}
@@ -291,14 +309,11 @@ export function AdminUsers({ user: currentUser }) {
   const [users, setUsers] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [editing, setEditing] = React.useState(null); // null = mode tambah
-  const [form, setForm] = React.useState({ nama: "", email: "", password: "", role: "user" });
+  const [form, setForm] = React.useState({ nama: "", email: "", nip: "", password: "", role: "user" });
+  const userFormRef = React.useRef(null);
   const [saving, setSaving] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState(null);
-  const [roleTarget, setRoleTarget] = React.useState(null); // { u, role } untuk konfirmasi perubahan Super Admin
-  const [pwTarget, setPwTarget] = React.useState(null); // user yang sedang diset password-nya
-  const [pwValue, setPwValue] = React.useState("");
-  const [pwConfirmValue, setPwConfirmValue] = React.useState("");
-  const [pwSaving, setPwSaving] = React.useState(false);
+  const [roleTarget, setRoleTarget] = React.useState(null); // { u, role } untuk konfirmasi perubahan Admin
   const [roleDraft, setRoleDraft] = React.useState(null); // { next } menunggu konfirmasi role di form
 
   const fetchAll = React.useCallback(async () => {
@@ -313,24 +328,42 @@ export function AdminUsers({ user: currentUser }) {
 
   React.useEffect(() => { fetchAll(); }, [fetchAll]);
 
+  React.useEffect(() => {
+    if (editing) userFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [editing]);
+
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
   const startEdit = (u) => {
     setEditing(u);
-    setForm({ nama: u.nama, email: u.email, password: "", role: u.role });
+    setForm({ nama: u.nama, email: u.email, nip: u.nip || "", password: "", role: u.role });
   };
 
   const startCreate = () => {
     setEditing(null);
-    setForm({ nama: "", email: "", password: "", role: "user" });
+    setForm({ nama: "", email: "", nip: "", password: "", role: "user" });
   };
 
   const submit = async (e) => {
     e.preventDefault();
+    const nip = String(form.nip || "").trim();
+    if (!editing && !nip) {
+      toast("NIP wajib diisi untuk akun baru.", "error");
+      return;
+    }
+    if (nip && !/^[0-9]{18}$/.test(nip)) {
+      toast("NIP harus terdiri dari tepat 18 angka.", "error");
+      return;
+    }
+    if (editing?.nip && !nip) {
+      toast("NIP yang sudah terdaftar tidak dapat dikosongkan.", "error");
+      return;
+    }
     setSaving(true);
     try {
       if (editing) {
         const body = { nama: form.nama, email: form.email, role: form.role };
+        if (nip && nip !== String(editing.nip || "")) body.nip = nip;
         if (form.password) body.password = form.password;
         await api.updateAdminUser(editing.id, body);
         toast("Pengguna berhasil diperbarui");
@@ -338,7 +371,7 @@ export function AdminUsers({ user: currentUser }) {
         await api.createAdminUser(form);
         toast("Pengguna berhasil dibuat");
       }
-      setEditing(null);
+      startCreate();
       await fetchAll();
     } catch (err) {
       toast(err.message, "error");
@@ -370,19 +403,13 @@ export function AdminUsers({ user: currentUser }) {
     }
   };
 
-  // Perubahan yang menyangkut Super Admin (naik/turun) butuh konfirmasi.
+  // Perubahan yang menyangkut Admin (naik/turun) butuh konfirmasi.
   const requestRoleChange = (u, role) => {
-    if (role === "super_admin" || u.role === "super_admin") {
+    if (role === "admin" || u.role === "admin") {
       setRoleTarget({ u, role });
     } else {
       quickRole(u, role);
     }
-  };
-
-  const openSetPassword = (u) => {
-    setPwTarget(u);
-    setPwValue("");
-    setPwConfirmValue("");
   };
 
   // Memilih role di form harus dikonfirmasi dulu (Ya / Tidak).
@@ -396,34 +423,11 @@ export function AdminUsers({ user: currentUser }) {
     setRoleDraft(null);
   };
 
-  const submitSetPassword = async () => {
-    if (!pwTarget) return;
-    if (!pwValue || pwValue.length < 6) {
-      toast("Password minimal 6 karakter", "error");
-      return;
-    }
-    if (pwValue !== pwConfirmValue) {
-      toast("Konfirmasi password tidak cocok", "error");
-      return;
-    }
-    setPwSaving(true);
-    try {
-      await api.updateAdminUser(pwTarget.id, { password: pwValue });
-      toast(`Password ${pwTarget.nama} berhasil diganti`);
-      setPwTarget(null);
-      await fetchAll();
-    } catch (err) {
-      toast(err.message, "error");
-    } finally {
-      setPwSaving(false);
-    }
-  };
-
   return (
     <>
       <div className="page-title">
         <h2>User &amp; Admin Management</h2>
-        <p>Atur akun pengguna, admin, dan super admin beserta hak aksesnya.</p>
+        <p>Atur akun User, User Entry, dan Admin beserta hak aksesnya.</p>
       </div>
 
       <div className="info-callout">
@@ -434,13 +438,13 @@ export function AdminUsers({ user: currentUser }) {
           </svg>
         </span>
         <p>
-          Kolom <b>Password</b> menampilkan password tiap akun — klik ikon mata untuk melihat. Akun yang bertanda
-          <i> belum ada</i> dibuat sebelum fitur ini, sehingga passwordnya hanya tersimpan sebagai hash satu arah;
-          set password lewat tombol <b>Password</b> atau passwordnya akan terekam otomatis saat akun tersebut login.
+          Ubah nama, email, NIP, role, dan password melalui tombol <b>Ubah</b>. Kosongkan kolom password jika tidak ingin
+          menggantinya. Kolom <b>Password</b> menampilkan password yang tercatat; akun lama mungkin belum memiliki
+          password yang dapat ditampilkan.
         </p>
       </div>
 
-      <div className={"card user-form" + (editing ? " is-editing" : "")}>
+      <div ref={userFormRef} className={"card user-form" + (editing ? " is-editing" : "")}>
         <div className="user-form-head">
           <span className="user-form-icon" aria-hidden="true">
             {editing ? (
@@ -464,49 +468,101 @@ export function AdminUsers({ user: currentUser }) {
                 : "Isi data akun berikut, tentukan role-nya, lalu klik Tambah Pengguna."}
             </p>
           </div>
-          {editing && <span className="user-form-mode">Mode Ubah</span>}
+          <span className={`user-form-mode${editing ? "" : " is-create"}`}>
+            {editing ? "Mengedit akun" : "Akun baru"}
+          </span>
         </div>
 
         <form onSubmit={submit} className="user-form-body">
-          <div className="user-form-grid">
-            <div className="form-group">
-              <label>Nama Lengkap</label>
-              <input className="form-control" value={form.nama} onChange={set("nama")} placeholder="Contoh: Budi Santoso" required />
+          <section className="user-form-section" aria-labelledby="user-info-heading">
+            <div className="user-form-section-head">
+              <span className="user-form-step">01</span>
+              <div>
+                <h4 id="user-info-heading">Informasi akun</h4>
+                <p>Lengkapi identitas dan akses masuk pengguna.</p>
+              </div>
             </div>
-            <div className="form-group">
-              <label>Email</label>
-              <input className="form-control" type="email" value={form.email} onChange={set("email")} placeholder="nama@email.com" required />
+            <div className="user-form-grid">
+              <div className="form-group">
+                <label htmlFor="user-form-name">Nama lengkap</label>
+                <input id="user-form-name" className="form-control" value={form.nama} onChange={set("nama")} placeholder="Contoh: Budi Santoso" autoComplete="name" required />
+              </div>
+              <div className="form-group">
+                <label htmlFor="user-form-email">Alamat email</label>
+                <input id="user-form-email" className="form-control" type="email" value={form.email} onChange={set("email")} placeholder="nama@email.com" autoComplete="email" required />
+              </div>
+              <div className="form-group">
+                <label htmlFor="user-form-nip">
+                  NIP
+                  {editing && !editing.nip && <span className="label-hint">boleh diisi bertahap</span>}
+                </label>
+                <input
+                  id="user-form-nip"
+                  className="form-control"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                   value={form.nip}
+                   onChange={(e) => {
+                     const v = e.target.value.replace(/[^0-9]/g, "").slice(0, 18);
+                     setForm((f) => ({ ...f, nip: v }));
+                   }}
+                  placeholder="198705152010011002"
+                  minLength={18}
+                  maxLength={18}
+                  pattern="[0-9]{18}"
+                  title="NIP harus terdiri dari tepat 18 angka."
+                  required={!editing || !!editing.nip}
+                />
+                <span className="user-field-hint">
+                  {editing && !editing.nip
+                    ? "Akun lama boleh belum memiliki NIP; isi 18 angka untuk melengkapinya."
+                    : "Wajib diisi dengan tepat 18 angka."}
+                </span>
+              </div>
+              <div className="form-group user-form-password">
+                <label htmlFor="user-form-password">
+                  Password
+                  {editing && <span className="label-hint">kosongkan bila tetap</span>}
+                </label>
+                <PasswordField
+                  value={form.password}
+                  onChange={set("password")}
+                  placeholder={editing ? "Biarkan kosong untuk tetap" : "Minimal 6 karakter"}
+                />
+                {!editing && <span className="user-field-hint">Gunakan minimal 6 karakter.</span>}
+              </div>
             </div>
-            <div className="form-group">
-              <label>
-                Password
-                {editing && <span className="label-hint">kosongkan bila tetap</span>}
-              </label>
-              <PasswordField
-                value={form.password}
-                onChange={set("password")}
-                placeholder={editing ? "••••••••" : "Minimal 6 karakter"}
-              />
+          </section>
+
+          <section className="user-form-section user-role-section" aria-labelledby="user-role-heading">
+            <div className="user-form-section-head">
+              <span className="user-form-step">02</span>
+              <div>
+                <h4 id="user-role-heading">Pilih hak akses</h4>
+                <p>Tentukan apa saja yang boleh dilakukan akun ini.</p>
+              </div>
             </div>
-            <div className="form-group">
-              <label>Role</label>
-              <Dropdown
-                value={form.role}
-                onChange={requestFormRole}
-                options={[
-                  { value: "user", label: "User (lihat saja)" },
-                  { value: "admin", label: "Admin (entry sesuai tugas)" },
-                  { value: "super_admin", label: "Super Admin (penuh)" },
-                ]}
-              />
-              <p
-                className="role-hint"
-                style={{ background: ROLE_INFO[form.role].ring, color: ROLE_INFO[form.role].text }}
-              >
-                {ROLE_INFO[form.role].desc}
-              </p>
+            <div className="user-role-options" role="group" aria-labelledby="user-role-heading">
+              {Object.entries(ROLE_INFO).map(([role, info], index) => (
+                <button
+                  key={role}
+                  className={`user-role-option${form.role === role ? " selected" : ""}`}
+                  type="button"
+                  aria-pressed={form.role === role}
+                  onClick={() => requestFormRole(role)}
+                  style={{ "--role-accent": info.text, "--role-soft": info.ring }}
+                >
+                  <span className="user-role-option-top">
+                    <span className="user-role-option-index">0{index + 1}</span>
+                    <span className="user-role-option-check" aria-hidden="true">{form.role === role ? "✓" : ""}</span>
+                  </span>
+                  <strong>{roleLabel(role)}</strong>
+                  <span className="user-role-option-desc">{info.desc}</span>
+                </button>
+              ))}
             </div>
-          </div>
+          </section>
 
           <div className="user-form-actions">
             {editing ? (
@@ -519,8 +575,8 @@ export function AdminUsers({ user: currentUser }) {
               </>
             ) : (
               <>
-                <span className="user-form-note">Minimal 6 karakter untuk password.</span>
-                <button className="btn" type="button" onClick={startCreate}>Kosongkan</button>
+                <span className="user-form-note">Role aktif: <b>{roleLabel(form.role)}</b></span>
+                <button className="btn user-form-reset" type="button" onClick={startCreate}>Reset form</button>
                 <button className="btn btn-primary" type="submit" disabled={saving}>
                   {saving ? "Menyimpan..." : "Tambah Pengguna"}
                 </button>
@@ -538,6 +594,7 @@ export function AdminUsers({ user: currentUser }) {
                 <th className="th-id">ID</th>
                 <th>Nama</th>
                 <th>Email</th>
+                <th>NIP</th>
                 <th>Role</th>
                 <th>
                   <span className="th-with-icon">
@@ -567,6 +624,9 @@ export function AdminUsers({ user: currentUser }) {
                     </div>
                   </td>
                   <td className="text-muted">{u.email}</td>
+                  <td className="user-nip-cell">
+                    {u.nip || <span className="user-nip-missing">Belum diisi</span>}
+                  </td>
                   <td>
                     <RoleBadge role={u.role} />
                     {!isSelf(u) ? (
@@ -578,8 +638,8 @@ export function AdminUsers({ user: currentUser }) {
                         className="role-row-select"
                         options={[
                           { value: "user", label: "User" },
+                          { value: "user_entry", label: "User Entry" },
                           { value: "admin", label: "Admin" },
-                          { value: "super_admin", label: "Super Admin" },
                         ]}
                       />
                     ) : (
@@ -596,26 +656,16 @@ export function AdminUsers({ user: currentUser }) {
                   <td className="td-actions">
                     <span className="act-group">
                       <button
-                        className="btn btn-sm act act-pw"
-                        title="Ganti password akun ini"
-                        onClick={() => openSetPassword(u)}
-                      >
-                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="4" y="10.5" width="16" height="10" rx="2" />
-                          <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
-                        </svg>
-                        Ganti Password
-                      </button>
-                      <button
                         className="btn btn-sm act"
+                        type="button"
                         title="Ubah data akun ini"
-                        disabled={isSelf(u)}
                         onClick={() => startEdit(u)}
                       >
                         Ubah
                       </button>
                       <button
                         className="btn btn-sm act act-danger"
+                        type="button"
                         title="Hapus akun ini"
                         disabled={isSelf(u)}
                         onClick={() => setDeleteTarget(u)}
@@ -627,7 +677,7 @@ export function AdminUsers({ user: currentUser }) {
                 </tr>
               ))}
               {users.length === 0 && !loading && (
-                <tr><td colSpan="8"><div className="empty-state">Belum ada pengguna</div></td></tr>
+                <tr><td colSpan="9"><div className="empty-state">Belum ada pengguna</div></td></tr>
               )}
             </tbody>
           </table>
@@ -638,7 +688,7 @@ export function AdminUsers({ user: currentUser }) {
         <ConfirmDialog
           title="Konfirmasi Pilihan Role"
           message={`Jadikan ${editing ? `akun "${editing.nama}"` : "akun baru ini"} sebagai ${roleLabel(roleDraft.next)}? ${ROLE_INFO[roleDraft.next].desc}`}
-          danger={roleDraft.next !== "super_admin"}
+          danger={roleDraft.next !== "admin"}
           confirmLabel="Ya, Gunakan Role Ini"
           cancelLabel="Tidak"
           onCancel={() => setRoleDraft(null)}
@@ -658,13 +708,13 @@ export function AdminUsers({ user: currentUser }) {
 
       {roleTarget && (
         <ConfirmDialog
-          title={roleTarget.role === "super_admin" ? "Jadikan Super Admin" : "Turunkan dari Super Admin"}
+          title={roleTarget.role === "admin" ? "Jadikan Admin" : "Turunkan dari Admin"}
           message={
-            roleTarget.role === "super_admin"
-              ? `Beri akses penuh Super Admin kepada "${roleTarget.u.nama}" (${roleTarget.u.email})? Akun ini akan bisa mengelola seluruh sistem.`
-              : `Turunkan "${roleTarget.u.nama}" (${roleTarget.u.email}) menjadi ${roleLabel(roleTarget.role)}? Akses penuh Super Admin akan dicabut.`
+            roleTarget.role === "admin"
+              ? `Beri kontrol penuh Admin kepada "${roleTarget.u.nama}" (${roleTarget.u.email})? Akun ini akan bisa mengelola seluruh sistem.`
+              : `Turunkan "${roleTarget.u.nama}" (${roleTarget.u.email}) menjadi ${roleLabel(roleTarget.role)}? Kontrol penuh Admin akan dicabut.`
           }
-          danger={roleTarget.role !== "super_admin"}
+          danger={roleTarget.role !== "admin"}
           onCancel={() => setRoleTarget(null)}
           onConfirm={() => {
             const { u, role } = roleTarget;
@@ -674,48 +724,11 @@ export function AdminUsers({ user: currentUser }) {
         />
       )}
 
-      {pwTarget && (
-        <div
-          className="modal-backdrop"
-          style={{ display: "flex", alignItems: "center", justifyContent: "center", position: "fixed", inset: 0, background: "rgba(15,23,42,.55)", zIndex: 2000 }}
-          onClick={() => setPwTarget(null)}
-        >
-          <div className="modal" style={{ maxWidth: 420, width: "100%", margin: 16 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Ganti Password - {pwTarget.nama}</h3>
-              <button className="modal-close" onClick={() => setPwTarget(null)}>&times;</button>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--ink-2)" }}>
-                Masukkan password baru untuk akun ini. Password lama tidak diperlukan.
-              </p>
-              <PasswordField
-                value={pwValue}
-                onChange={(e) => setPwValue(e.target.value)}
-                placeholder="Minimal 6 karakter"
-              />
-              <div style={{ marginTop: 12 }}>
-                <PasswordField
-                  value={pwConfirmValue}
-                  onChange={(e) => setPwConfirmValue(e.target.value)}
-                  placeholder="Konfirmasi password baru"
-                />
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn" onClick={() => setPwTarget(null)} disabled={pwSaving}>Batal</button>
-              <button className="btn btn-primary" onClick={submitSetPassword} disabled={pwSaving}>
-                {pwSaving ? "Menyimpan..." : "Simpan Password Baru"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }
 
-// ====== 2. Penugasan Tabel untuk Admin ======
+// ====== 2. Penugasan Tabel untuk User Entry ======
 
 const STANDARD_COLUMNS = [
   { key: "kode", label: "Kode" },
@@ -928,6 +941,20 @@ export function AdminTables() {
   const toast = useToast();
   const [perms, setPerms] = React.useState([]);
   const [admins, setAdmins] = React.useState([]);
+  const [neracaTasks, setNeracaTasks] = React.useState([]);
+  const [neracaDatasets, setNeracaDatasets] = React.useState([]);
+  const [taskForm, setTaskForm] = React.useState({
+    datasetId: "",
+    title: "",
+    description: "",
+    deadlineAt: "",
+  });
+  const [taskSaving, setTaskSaving] = React.useState(false);
+  const [reviewTarget, setReviewTarget] = React.useState(null);
+  const [reviewNote, setReviewNote] = React.useState("");
+  const [reviewSaving, setReviewSaving] = React.useState(false);
+  const [userEntrySearch, setUserEntrySearch] = React.useState("");
+  const [userEntryNip, setUserEntryNip] = React.useState("");
   const [spreadsheets, setSpreadsheets] = React.useState([]);
   const [files, setFiles] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
@@ -953,15 +980,19 @@ export function AdminTables() {
 
   const fetchAll = React.useCallback(async () => {
     try {
-      const [p, users, sp, sc] = await Promise.all([
+      const [p, users, sp, sc, tasks, datasets] = await Promise.all([
         api.getAdminPermissions(),
         api.getAdminUsers(),
         api.getSpreadsheet().catch(() => []),
         api.getAdminScopes().catch(() => []),
+        api.getNeracaTasks(),
+        api.neracaDatasets(),
       ]);
       setPerms(p);
       setScopes(Array.isArray(sc) ? sc : []);
-      setAdmins(users.filter((u) => u.role === "admin"));
+      setAdmins(users.filter((u) => u.role === "user_entry"));
+      setNeracaTasks(Array.isArray(tasks) ? tasks : []);
+      setNeracaDatasets(Array.isArray(datasets.datasets) ? datasets.datasets : []);
       setSpreadsheets(sp);
       setFiles(loadFiles());
     } catch (err) {
@@ -972,6 +1003,52 @@ export function AdminTables() {
   }, [toast]);
 
   React.useEffect(() => { fetchAll(); }, [fetchAll]);
+
+  const handleCreateNeracaTask = async (event) => {
+    event.preventDefault();
+    const deadline = new Date(taskForm.deadlineAt);
+    if (!Number.isFinite(deadline.getTime())) {
+      toast("Pilih tenggat waktu yang valid.", "error");
+      return;
+    }
+    setTaskSaving(true);
+    try {
+      const task = await api.createNeracaTask({
+        assigneeId: form.userId,
+        datasetId: taskForm.datasetId,
+        title: taskForm.title,
+        description: taskForm.description,
+        deadlineAt: deadline.toISOString(),
+      });
+      setNeracaTasks((current) => [task, ...current]);
+      setTaskForm({ datasetId: "", title: "", description: "", deadlineAt: "" });
+      toast("Tugas Neraca berhasil diberikan.", "success");
+    } catch (err) {
+      toast(err.message || "Gagal membuat tugas Neraca.", "error");
+    } finally {
+      setTaskSaving(false);
+    }
+  };
+
+  const handleReviewNeracaTask = async (task, status, note = "") => {
+    if (status === "completed" && !window.confirm(`Setujui dan selesaikan tugas "${task.title}"?`)) return;
+    if (status === "revision_requested" && !note.trim()) {
+      toast("Catatan revisi wajib diisi.", "error");
+      return;
+    }
+    setReviewSaving(true);
+    try {
+      const updated = await api.reviewNeracaTask(task.id, { status, reviewNote: note.trim() });
+      setNeracaTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setReviewTarget(null);
+      setReviewNote("");
+      toast(status === "completed" ? "Tugas disetujui dan selesai." : "Permintaan revisi dikirim.", "success");
+    } catch (err) {
+      toast(err.message || "Gagal memperbarui hasil verifikasi.", "error");
+    } finally {
+      setReviewSaving(false);
+    }
+  };
 
   // Workbook -> sheet: satu file (Workbook) dapat memiliki banyak sheet.
   const fileGroups = React.useMemo(() => {
@@ -1176,7 +1253,7 @@ export function AdminTables() {
     };
 
     // Cache sesi: file yang sudah selesai dibangun tidak diimpor ulang saat
-    // Super Admin berpindah file bolak-balik.
+    // Admin berpindah file bolak-balik.
     const cached = pvCacheRef.current.get(file.id);
     if (cached && cached.done && cached.filesRef === files) {
       applySheets(cached.sheets);
@@ -1417,7 +1494,7 @@ export function AdminTables() {
     return null;
   }, [pv, form.tabelId, selectedSheetName, activeSheet, sheetIdByName]);
 
-  // Level cakupan efektif diturunkan dari pilihan Super Admin + seleksi grid.
+  // Level cakupan efektif diturunkan dari pilihan Admin + seleksi grid.
   const derivedLevel = () => {
     if (scopeLevel === "workbook") return "workbook";
     if (scopeLevel === "sheet") return "sheet";
@@ -1488,7 +1565,7 @@ export function AdminTables() {
   };
 
   const scopeReady = () => {
-    if (!form.userId) return "Pilih Admin terlebih dahulu";
+    if (!form.userId) return "Pilih User Entry terlebih dahulu";
     if (!selectedWorkbookKey) return "Pilih File/Workbook terlebih dahulu";
     if (scopeLevel === "selection" && !scopeCtx) return "Pilih Sheet terlebih dahulu";
     if (scopeLevel === "selection" && !gridSel) return "Pilih cell/baris/kolom di pratinjau dulu";
@@ -1575,17 +1652,17 @@ export function AdminTables() {
   };
 
   const scopeScopeLabel = (r) => {
-    if (r.level === "workbook") return "Seluruh workbook";
-    if (r.level === "sheet") return `Sheet ${r.sheetName || r.sheetId}`;
+    if (r.level === "workbook") return "Semua sheet dalam file";
+    if (r.level === "sheet") return `Seluruh sheet: ${r.sheetName || r.sheetId}`;
     if (r.level === "column") {
       const keys = r.colKeys || [];
       if (!keys.length) return "Semua kolom";
-      if (keys.length === 1) return `Kolom ${keys[0]}`;
-      return `Kolom ${keys[0]}:${keys[keys.length - 1]}`;
+      if (keys.length === 1) return `Kolom ${keys[0]} (semua baris)`;
+      return `Kolom ${keys[0]}–${keys[keys.length - 1]} (semua baris)`;
     }
     if (r.level === "row") return `Baris ${(r.r1 ?? 0) + 1}:${(r.r2 ?? 0) + 1}`;
-    if (r.level === "cell") return `${colName(r.c1 ?? 0)}${(r.r1 ?? 0) + 1}`;
-    return `${colName(r.c1 ?? 0)}${(r.r1 ?? 0) + 1}:${colName(r.c2 ?? 0)}${(r.r2 ?? 0) + 1}`;
+    if (r.level === "cell") return `Sel ${colName(r.c1 ?? 0)}${(r.r1 ?? 0) + 1}`;
+    return `Rentang ${colName(r.c1 ?? 0)}${(r.r1 ?? 0) + 1}:${colName(r.c2 ?? 0)}${(r.r2 ?? 0) + 1}`;
   };
 
   // Aturan milik sheet yang sedang dipakai, untuk overlay di pratinjau.
@@ -1666,47 +1743,62 @@ export function AdminTables() {
     <div className="psg-scope-actions">
       <div className="psg-selinfo">
         <span className="psg-sel-label">
-          Pilihan:{" "}
+          Area yang dipilih:{" "}
           <b>
             {scopeLevel === "workbook"
-              ? "Seluruh File"
+              ? "Semua sheet dalam file"
               : scopeLevel === "sheet"
-                ? "Seluruh Sheet"
-                : selLabel() || "—"}
+                ? "Seluruh sheet"
+                : selLabel() || "Belum dipilih"}
           </b>
         </span>
         {scopeLevel === "selection" && (
           <span className="psg-sel-level">
-            {gridSel ? `Level: ${derivedLevel() || "-"}` : "Klik / drag area di tabel (cell, nomor baris, atau huruf kolom)"}
+            {gridSel ? `Jenis area: ${derivedLevel() || "-"}` : "Pilih sel, baris, atau kolom pada pratinjau"}
           </span>
         )}
         <span className="psg-sel-state">
-          {form.locked ? "🔒 Locked" : "🔓 Unlocked"} · {form.canEntry ? "✏️ Entry diizinkan" : "🚫 Tanpa Entry"}
+          {form.locked ? "🔒 Tidak boleh mengubah data" : "🔓 Boleh mengubah data"} · {form.canEntry ? "Boleh menambah data" : "Tidak boleh menambah data"}
         </span>
       </div>
       <div className="psg-actbtns">
-        <button type="button" className={`btn btn-sm ${form.locked ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("lock")} disabled={loading}>🔒 Lock</button>
-        <button type="button" className={`btn btn-sm ${!form.locked ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("unlock")} disabled={loading}>🔓 Unlock</button>
-        <button type="button" className={`btn btn-sm ${form.canEntry ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("entry")} disabled={loading}>✏️ Allow Entry</button>
-        <button type="button" className={`btn btn-sm ${!form.canEntry ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("noentry")} disabled={loading}>🚫 No Entry</button>
-        <button type="button" className="btn btn-sm" onClick={() => { setGridSel(null); gridSelRef.current = null; }}>✕ Bersihkan</button>
+        <button type="button" className={`btn btn-sm ${form.locked ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("lock")} disabled={loading}>🔒 Larang perubahan</button>
+        <button type="button" className={`btn btn-sm ${!form.locked ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("unlock")} disabled={loading}>🔓 Izinkan perubahan</button>
+        <button type="button" className={`btn btn-sm ${form.canEntry ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("entry")} disabled={loading}>➕ Izinkan tambah data</button>
+        <button type="button" className={`btn btn-sm ${!form.canEntry ? "btn-primary" : "btn-outline"}`} onClick={() => applyScope("noentry")} disabled={loading}>🚫 Larang tambah data</button>
+        <button type="button" className="btn btn-sm" onClick={() => { setGridSel(null); gridSelRef.current = null; }}>✕ Hapus pilihan area</button>
       </div>
     </div>
   );
+
+  const taskStatusCounts = neracaTasks.reduce((counts, task) => {
+    counts[task.status] = (counts[task.status] || 0) + 1;
+    return counts;
+  }, {});
+  const filteredUserEntries = admins.filter((account) => {
+    const query = userEntrySearch.trim().toLocaleLowerCase();
+    return !query || `${account.nama} ${account.email}`.toLocaleLowerCase().includes(query);
+  });
+  const selectedUserEntry = admins.find((account) => String(account.id) === String(form.userId)) || null;
+  const handleUserEntryNipChange = (value) => {
+    const v = String(value || "").replace(/[^0-9]/g, "").slice(0, 18);
+    setUserEntryNip(v);
+    const found = admins.find((account) => String(account.nip || "") === v);
+    setForm((current) => ({ ...current, userId: found ? String(found.id) : "" }));
+  };
 
   return (
     <>
       <div className="psg-hero">
         <div className="psg-hero-ico" aria-hidden="true">🛡️</div>
         <div style={{ flex: 1, minWidth: 260 }}>
-          <h2>Penugasan Tabel Admin</h2>
+          <h2>Penugasan Tabel User Entry</h2>
           <p>
-            Tentukan hak akses Admin pada workbook &amp; sheet <b>asli</b> — tanpa menyalin data.
-            Pilih Admin, File/Workbook, lalu level cakupan. Aturan paling spesifik yang berlaku menang
-            (File → Sheet → Kolom/Baris → Range → Cell).
+            Atur bagian spreadsheet yang boleh ditambah atau diubah oleh setiap User Entry.
+            Perubahan izin berlaku langsung pada file asli.
           </p>
           <div className="psg-stats">
-            <span className="psg-stat">👤 <b>{admins.length}</b> admin</span>
+            <span className="psg-stat">👤 <b>{admins.length}</b> user entry</span>
             <span className="psg-stat">📁 <b>{fileOptions.length}</b> workbook</span>
             <span className="psg-stat">📋 <b>{scopes.length}</b> aturan</span>
             {perms.length > 0 && <span className="psg-stat">🗂️ <b>{perms.length}</b> izin lama</span>}
@@ -1714,63 +1806,262 @@ export function AdminTables() {
         </div>
       </div>
 
+      <div className="card psg-card psg-task-card">
+        <div className="psg-head">
+          <div>
+            <h3>📝 Penugasan pekerjaan Neraca <span className="psg-count">{neracaTasks.length}</span></h3>
+            <div className="psg-sub">Berikan pekerjaan ke akun User Entry. Penerima akan membuka dataset yang ditentukan, mengerjakan Neraca, lalu mengirim hasil untuk verifikasi.</div>
+          </div>
+          <button className="btn btn-sm" type="button" onClick={fetchAll} disabled={loading}>↻ Muat Ulang</button>
+        </div>
+        <div className="psg-body">
+          <div className="psg-task-summary" aria-label="Ringkasan status tugas">
+            {Object.entries(NERACA_TASK_STATUS).map(([status, config]) => (
+              <span className={`psg-task-stat ${config.className}`} key={status}>
+                <b>{taskStatusCounts[status] || 0}</b>{config.label}
+              </span>
+            ))}
+          </div>
+
+          <form className="psg-task-form" onSubmit={handleCreateNeracaTask}>
+            <h4>Buat tugas Neraca</h4>
+            <div className="psg-task-fields">
+              <label className="psg-task-wide">
+                NIP User Entry penerima tugas
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={userEntryNip}
+                  onChange={(event) => handleUserEntryNipChange(event.target.value)}
+                  placeholder="Masukkan 18 digit NIP User Entry"
+                  maxLength={18}
+                  aria-label="NIP User Entry penerima tugas"
+                />
+              </label>
+              {selectedUserEntry ? (
+                <div className="psg-hint psg-task-wide">
+                  Dipilih: <strong>{selectedUserEntry.nama}</strong> ({selectedUserEntry.email})
+                </div>
+              ) : userEntryNip ? (
+                <div className="psg-hint psg-task-wide">User Entry dengan NIP tersebut tidak ditemukan.</div>
+              ) : (
+                <div className="psg-hint psg-task-wide">Masukkan NIP untuk memilih User Entry.</div>
+              )}
+              <label>
+                Dataset Neraca
+                <select
+                  required
+                  value={taskForm.datasetId}
+                  onChange={(event) => setTaskForm((formState) => ({ ...formState, datasetId: event.target.value }))}
+                >
+                  <option value="">Pilih dataset...</option>
+                  {neracaDatasets.map((dataset) => (
+                    <option key={dataset.id} value={dataset.id}>{dataset.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Tenggat waktu
+                <input
+                  required
+                  type="datetime-local"
+                  value={taskForm.deadlineAt}
+                  onChange={(event) => setTaskForm((formState) => ({ ...formState, deadlineAt: event.target.value }))}
+                />
+              </label>
+              <label className="psg-task-wide">
+                Nama pekerjaan
+                <input
+                  required
+                  minLength={3}
+                  maxLength={180}
+                  value={taskForm.title}
+                  onChange={(event) => setTaskForm((formState) => ({ ...formState, title: event.target.value }))}
+                  placeholder="Contoh: Lengkapi data neraca tahun 2025"
+                />
+              </label>
+              <label className="psg-task-wide">
+                Instruksi pekerjaan
+                <textarea
+                  required
+                  maxLength={5000}
+                  rows={3}
+                  value={taskForm.description}
+                  onChange={(event) => setTaskForm((formState) => ({ ...formState, description: event.target.value }))}
+                  placeholder="Jelaskan data yang perlu diisi atau diperiksa."
+                />
+              </label>
+            </div>
+            <div className="psg-task-form-footer">
+              <span>Dataset tugas akan dibuka khusus saat penerima mulai mengerjakannya.</span>
+              <button className="btn btn-primary" type="submit" disabled={taskSaving || !form.userId || !neracaDatasets.length}>
+                {taskSaving ? "Menyimpan..." : "Berikan tugas"}
+              </button>
+            </div>
+          </form>
+
+          {reviewTarget && (
+            <form
+              className="psg-review-panel"
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleReviewNeracaTask(reviewTarget, "revision_requested", reviewNote);
+              }}
+            >
+              <div>
+                <strong>Minta revisi: {reviewTarget.title}</strong>
+                <p>Tuliskan bagian yang perlu diperbaiki. Catatan ini akan terlihat oleh penerima tugas.</p>
+              </div>
+              <textarea
+                required
+                maxLength={5000}
+                rows={3}
+                value={reviewNote}
+                onChange={(event) => setReviewNote(event.target.value)}
+                placeholder="Jelaskan revisi yang diperlukan..."
+              />
+              <div className="psg-row-actions">
+                <button className="btn btn-primary" type="submit" disabled={reviewSaving}>Kirim permintaan revisi</button>
+                <button className="btn" type="button" onClick={() => { setReviewTarget(null); setReviewNote(""); }} disabled={reviewSaving}>Batal</button>
+              </div>
+            </form>
+          )}
+
+          <div className="psg-task-list-heading">
+            <h4>Daftar tugas</h4>
+            <span>{neracaTasks.length} tugas tersimpan</span>
+          </div>
+          <div className="table-wrap psg-task-table-wrap">
+            <table className="table psg-task-table">
+              <thead>
+                <tr>
+                  <th>Pekerjaan</th>
+                  <th>Penerima</th>
+                  <th>Dataset &amp; tenggat</th>
+                  <th>Status</th>
+                  <th>Catatan verifikasi</th>
+                  <th>Tindakan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {neracaTasks.map((task) => {
+                  const state = NERACA_TASK_STATUS[task.status] || NERACA_TASK_STATUS.not_started;
+                  return (
+                    <tr key={task.id}>
+                      <td>
+                        <strong>{task.title}</strong>
+                        <span className="psg-task-description">{task.description}</span>
+                      </td>
+                      <td>{task.recipient_name || "Akun dihapus"}</td>
+                      <td>
+                        <strong>{task.dataset_name}</strong>
+                        {!task.dataset_available && <span className="psg-task-unavailable">Dataset tidak tersedia</span>}
+                        <span className="psg-task-description">Tenggat: {formatTaskDate(task.deadline_at)}</span>
+                      </td>
+                      <td><span className={`psg-task-status ${state.className}`}>{state.label}</span></td>
+                      <td>{task.review_note || "—"}</td>
+                      <td>
+                        {task.status === "submitted" ? (
+                          <div className="psg-row-actions">
+                            <button className="btn btn-sm btn-primary" onClick={() => handleReviewNeracaTask(task, "completed")}>Setujui</button>
+                            <button className="btn btn-sm" onClick={() => { setReviewTarget(task); setReviewNote(""); }}>Minta revisi</button>
+                          </div>
+                        ) : <span className="text-muted">—</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!neracaTasks.length && (
+                  <tr><td colSpan="6"><div className="psg-empty">Belum ada tugas Neraca. Buat tugas pertama melalui formulir di atas.</div></td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <section className="psg-guide" aria-labelledby="psg-guide-title">
+        <h3 id="psg-guide-title">Cara mengatur izin spreadsheet</h3>
+        <ol>
+          <li><b>1</b><span>Pilih akun User Entry yang akan diberi akses.</span></li>
+          <li><b>2</b><span>Pilih file Excel dan sheet yang ingin diatur.</span></li>
+          <li><b>3</b><span>Pilih seluruh sheet/file atau tandai area pada pratinjau.</span></li>
+          <li><b>4</b><span>Tentukan apakah area boleh diubah dan data baru boleh ditambahkan.</span></li>
+        </ol>
+        <p><strong>Catatan:</strong> izin tabel umum tetap berlaku; aturan area yang lebih rinci mengatur bagian yang dipilih.</p>
+      </section>
+
       <div className="card psg-card">
         <div className="psg-head">
           <div>
-            <h3>➕ Buat / Perbarui Aturan</h3>
-            <div className="psg-sub">Pilih Admin &amp; File, lalu <b>blok area di pratinjau</b> (cell/range, nomor baris, atau huruf kolom) dan tekan <b>Lock / Unlock / Allow Entry</b>. Aksi hanya berlaku pada area yang dipilih.</div>
+            <h3>Atur akses</h3>
+            <div className="psg-sub">Pilih akun dan file terlebih dahulu. Setelah area dipilih, gunakan tombol akses untuk langsung menyimpan perubahan.</div>
           </div>
         </div>
         <form className="psg-body" onSubmit={(e) => { e.preventDefault(); applyScope("save"); }}>
           <div className="psg-grid">
             <div className="form-group" style={{ margin: 0 }}>
-              <label>Admin <span className="psg-req">*</span></label>
-              <Dropdown
-                value={form.userId}
-                onChange={(v) => setForm((f) => ({ ...f, userId: v }))}
-                options={[
-                  { value: "", label: "Pilih admin..." },
-                  ...admins.map((a) => ({ value: String(a.id), label: `${a.nama} (${a.email})` })),
-                ]}
+              <label>1. NIP User Entry <span className="psg-req">*</span></label>
+              <input
+                className="form-control"
+                type="text"
+                inputMode="numeric"
+                value={userEntryNip}
+                onChange={(event) => handleUserEntryNipChange(event.target.value)}
+                placeholder="Masukkan 18 digit NIP User Entry"
+                maxLength={18}
+                aria-label="NIP User Entry"
               />
+              {selectedUserEntry ? (
+                <div className="psg-hint">Dipilih: <strong>{selectedUserEntry.nama}</strong> ({selectedUserEntry.email})</div>
+              ) : userEntryNip ? (
+                <div className="psg-hint">User Entry dengan NIP tersebut tidak ditemukan.</div>
+              ) : (
+                <div className="psg-hint">Masukkan NIP untuk memilih User Entry. Pilihan akun ini juga digunakan sebagai penerima tugas Neraca.</div>
+              )}
             </div>
             <div className="form-group" style={{ margin: 0 }}>
-              <label>File / Workbook <span className="psg-req">*</span></label>
+              <label>2. File Excel <span className="psg-req">*</span></label>
               <Dropdown
                 value={form.fileId}
                 onChange={(f) => { onFileChange(f); resetScope(); }}
                 options={[
-                  { value: "", label: "Semua file" },
+                  { value: "", label: "Pilih file..." },
                   ...fileOptions.map((g) => ({ value: g.key, label: g.label })),
                 ]}
               />
             </div>
             <div className="form-group" style={{ margin: 0 }}>
-              <label>Sheet</label>
+              <label>3. Sheet (lembar kerja)</label>
               <Dropdown
                 value={form.tabelId}
                 onChange={(t) => { onSheetChange(t); resetScope(); }}
                 disabled={scopeLevel === "workbook"}
                 options={[
-                  { value: "", label: form.fileId ? "Semua sheet (lihat semua sheet di file ini)" : "Pilih sheet..." },
+                  { value: "", label: "Pilih sheet..." },
                   ...sheetOptions.map((t) => ({ value: t.value, label: t.label, disabled: t.disabled })),
                 ]}
               />
               {scopeLevel === "workbook" && (
                 <div className="psg-hint" style={{ marginTop: 6 }}>
-                  Cakupan <b>Seluruh File</b>: aturan berlaku ke semua sheet pada file ini. Pilih satu sheet bila ingin mengatur per-sheet.
+                  Akses akan berlaku untuk semua sheet dalam file yang dipilih.
+                </div>
+              )}
+              {form.fileId && scopeLevel !== "workbook" && (
+                <div className="psg-hint" style={{ marginTop: 6 }}>
+                  Pilih satu sheet. Untuk mengatur semua sheet sekaligus, pilih “Semua sheet dalam file” pada bagian berikutnya.
                 </div>
               )}
             </div>
           </div>
 
           <div className="psg-field">
-            <label>Cakupan</label>
+            <label>4. Bagian yang diatur</label>
             <div className="psg-levels">
               {[
-                ["selection", "Seleksi Grid", "▦"],
-                ["sheet", "Seluruh Sheet", "📄"],
-                ["workbook", "Seluruh File", "📁"],
+                ["selection", "Area tertentu", "▦"],
+                ["sheet", "Satu sheet", "📄"],
+                ["workbook", "Semua sheet dalam file", "📁"],
               ].map(([lv, label, ico]) => (
                 <button
                   key={lv}
@@ -1784,24 +2075,32 @@ export function AdminTables() {
               ))}
             </div>
             <div className="psg-hint" style={{ marginTop: 6 }}>
-              <b>Seleksi Grid</b>: blok cell secara bebas (klik / drag, klik nomor baris, klik huruf kolom). Cakupan (cell / range / baris / kolom / sheet) ditentukan otomatis dari blok yang dipilih — Lock/Unlock <b>hanya berlaku pada area itu</b>, bukan seluruh tabel.
+              {scopeLevel === "selection"
+                ? <>Pada pratinjau, klik atau tarik untuk memilih sel. Klik nomor baris atau huruf kolom untuk memilih seluruh baris/kolom.</>
+                : scopeLevel === "sheet"
+                  ? <>Aturan berlaku untuk semua sel pada sheet yang dipilih.</>
+                  : <>Aturan berlaku untuk semua sheet dalam file yang dipilih.</>}
             </div>
           </div>
 
           <div className="psg-actions">
-            <button className="btn btn-primary" type="submit" disabled={loading}>💾 Simpan</button>
+            <button className="btn btn-primary" type="submit" disabled={loading}>💾 Terapkan akses ke pilihan</button>
             <button className="btn" type="button" onClick={fetchAll} disabled={loading}>↻ Muat Ulang</button>
-            <span className="psg-hint">🔒 Rumus (formula) selalu terkunci untuk Admin.</span>
+            <span className="psg-hint">Rumus spreadsheet tetap terkunci.</span>
           </div>
         </form>
       </div>
 
-      {selectedWorkbookKey && !form.tabelId && (
+      {selectedWorkbookKey && (!form.tabelId || scopeLevel === "workbook") && (
         <div className="card psg-card">
           <div className="psg-head">
             <div>
               <h3>📁 {String(fileLabel(selectedWorkbookKey, selectedSheet || {})).toUpperCase()}</h3>
-              <div className="psg-sub">Cakupan: <b>Seluruh File</b> — pilih salah satu sheet di bawah, lalu blok area untuk Lock/Unlock/Entry.</div>
+              <div className="psg-sub">
+                {scopeLevel === "workbook"
+                  ? <>Meninjau file ini. Aturan yang disimpan berlaku untuk semua sheet.</>
+                  : <>Pilih sheet di bawah untuk melihat atau mengatur area tertentu.</>}
+              </div>
             </div>
             <div className="psg-head-tools">
               <span className="psg-count" title="Jumlah sheet">{pvNames.length || pvSheets.length} sheet</span>
@@ -1944,25 +2243,24 @@ export function AdminTables() {
           <div>
             <h3>📋 Aturan &amp; Izin Penugasan <span className="psg-count">{mergedRows.length}</span></h3>
             <div className="psg-sub">
-              Satu tabel gabungan dua lapisan: <b>Scope</b> ({scopes.length}) dan <b>Izin lama</b> ({perms.length}).
-              Baris <b>Cerminan scope</b> dibuat otomatis dari aturan scope. Kedua lapisan berlaku <b>AND</b> saat mengunci akses.
+              Aturan area mengatur bagian tertentu; izin tabel mengatur akses umum. User Entry bisa mengubah data hanya jika kedua izin memperbolehkannya.
             </div>
           </div>
           <button className="btn btn-sm" type="button" onClick={fetchAll}>↻ Muat Ulang</button>
         </div>
-        <div className="table-wrap">
-          <table className="table">
+        <div className="table-wrap psg-rules-wrap">
+          <table className="table psg-rules-table">
             <thead>
               <tr>
                 <th style={{ width: 56 }}>ID</th>
-                <th>Admin</th>
+                <th>User Entry</th>
                 <th>File / Tabel</th>
-                <th style={{ width: 130 }}>Lapisan</th>
-                <th>Cakupan</th>
-                <th style={{ width: 110 }}>Status</th>
-                <th style={{ width: 64 }}>Entry</th>
-                <th style={{ width: 64 }}>Edit</th>
-                <th style={{ width: 160 }}>Aksi</th>
+                <th style={{ width: 150 }}>Jenis aturan</th>
+                <th>Sheet / area</th>
+                <th style={{ width: 155 }}>Ubah data</th>
+                <th style={{ width: 115 }}>Tambah data</th>
+                <th style={{ width: 115 }}>Edit data</th>
+                <th style={{ width: 175 }}>Tindakan</th>
               </tr>
             </thead>
             <tbody>
@@ -1971,25 +2269,25 @@ export function AdminTables() {
                   <td className="text-muted">S{m.row.id}</td>
                   <td className="font-bold">{m.row.nama_admin || `User #${m.row.admin_id}`}</td>
                   <td>{m.row.workbookName || m.row.workbookKey}</td>
-                  <td><span className="badge psg-level-badge">Scope · {m.row.level}</span></td>
+                  <td><span className="badge psg-level-badge">Aturan area</span></td>
                   <td className="font-bold">{m.row.label || scopeScopeLabel(m.row)}</td>
                   <td>
                     <span className={`psg-status ${m.row.status === "lock" ? "lock" : "unlock"}`}>
-                      {m.row.status === "lock" ? "🔒 LOCK" : "🔓 UNLOCK"}
+                      {m.row.status === "lock" ? "🔒 Dilarang ubah" : "🔓 Boleh ubah"}
                     </span>
                   </td>
                   <td>
-                    <button className="btn btn-sm" title="Izin Entry pada area ini (terpisah dari Lock)" onClick={() => toggleScopeEntry(m.row)}>
-                      {m.row.canEntry !== false ? "✏️ Ya" : "🚫 Tidak"}
+                    <button className="btn btn-sm" title="Ubah izin untuk menambah data pada area ini" onClick={() => toggleScopeEntry(m.row)}>
+                      {m.row.canEntry !== false ? "Ya" : "Tidak"}
                     </button>
                   </td>
-                  <td className="text-muted">{m.row.canEdit !== false ? "✅" : "—"}</td>
+                  <td>{m.row.canEdit !== false ? "Diizinkan" : "Dilarang"}</td>
                   <td>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div className="psg-row-actions">
                       <button className="btn btn-sm" onClick={() => toggleScopeStatus(m.row)}>
-                        {m.row.status === "lock" ? "🔓 Unlock" : "🔒 Lock"}
+                        {m.row.status === "lock" ? "Izinkan ubah" : "Larang ubah"}
                       </button>
-                      <button className="btn btn-sm btn-danger" onClick={() => setDeleteTarget({ kind: "scope", rule: m.row, label: m.row.label || scopeScopeLabel(m.row) })}>Hapus</button>
+                      <button className="btn btn-sm btn-danger" aria-label="Hapus aturan area" onClick={() => setDeleteTarget({ kind: "scope", rule: m.row, label: m.row.label || scopeScopeLabel(m.row) })}>Hapus</button>
                     </div>
                   </td>
                 </tr>
@@ -2005,20 +2303,30 @@ export function AdminTables() {
                         m.row.asal === "scope"
                           ? (m.row.sisa
                             ? "Dibuat otomatis oleh sistem aturan scope, tetapi aturan induknya sudah dihapus."
-                            : `Otomatis dicerminkan dari aturan scope. Saat ini ada ${m.row.jumlah_aturan || 0} aturan untuk sheet ini.`)
-                          : "Izin lama/manual (lapisan pertama)."
+                            : `Dibuat otomatis dari ${m.row.jumlah_aturan || 0} aturan area pada sheet ini.`)
+                          : "Izin umum pada tabel ini."
                       }
                     >
-                      {m.row.asal === "scope" ? (m.row.sisa ? "Cerminan · sisa" : "Cerminan scope") : "Izin lama"}
+                      {m.row.asal === "scope" ? (m.row.sisa ? "Izin tersisa" : "Cerminan otomatis") : "Izin tabel"}
                     </span>
                   </td>
                   <td style={{ maxWidth: 320 }}>
                     <span style={{ fontSize: 12 }}>{scopeLabel(m.row)}</span>
                     {rangeChips(m.row)}
                   </td>
-                  <td className="text-muted">—</td>
-                  <td><Toggle value={m.row.can_entry} onChange={(v) => toggleFlag(m.row, "can_entry", v ? 1 : 0)} /></td>
-                  <td><Toggle value={m.row.can_edit} onChange={(v) => toggleFlag(m.row, "can_edit", v ? 1 : 0)} /></td>
+                  <td className="text-muted">Diatur aturan area</td>
+                  <td>
+                    <label className="psg-table-toggle">
+                      <Toggle value={m.row.can_entry} onChange={(v) => toggleFlag(m.row, "can_entry", v ? 1 : 0)} />
+                      <span>{m.row.can_entry ? "Diizinkan" : "Dilarang"}</span>
+                    </label>
+                  </td>
+                  <td>
+                    <label className="psg-table-toggle">
+                      <Toggle value={m.row.can_edit} onChange={(v) => toggleFlag(m.row, "can_edit", v ? 1 : 0)} />
+                      <span>{m.row.can_edit ? "Diizinkan" : "Dilarang"}</span>
+                    </label>
+                  </td>
                   <td>
                     <button className="btn btn-sm btn-danger" onClick={() => setDeleteTarget({ kind: "perm", perm: m.row, label: `${m.row.nama_user || `User #${m.row.user_id}`} — ${m.row.nama_tabel || `Tabel #${m.row.tabel_id}`}` })}>Hapus</button>
                   </td>
@@ -2060,7 +2368,7 @@ export function AdminTables() {
 
 export function AdminMaintenance() {
   const toast = useToast();
-  const [form, setForm] = React.useState({ active: false, title: "Maintenance", message: "", start_at: "", end_at: "" });
+  const [form, setForm] = React.useState({ active: false, title: "Maintenance", message: "" });
   const [saving, setSaving] = React.useState(false);
 
   React.useEffect(() => {
@@ -2069,8 +2377,6 @@ export function AdminMaintenance() {
         active: !!m.active,
         title: m.title || "Maintenance",
         message: m.message || "",
-        start_at: (m.start_at || "").slice(0, 16),
-        end_at: (m.end_at || "").slice(0, 16),
       });
     }).catch(() => {});
   }, []);
@@ -2085,8 +2391,6 @@ export function AdminMaintenance() {
         active: form.active,
         title: form.title,
         message: form.message,
-        start_at: form.start_at ? new Date(form.start_at).toISOString() : null,
-        end_at: form.end_at ? new Date(form.end_at).toISOString() : null,
       };
       const res = await api.setMaintenance(body);
       toast(res.message || "Pengaturan maintenance disimpan");
@@ -2098,47 +2402,77 @@ export function AdminMaintenance() {
   };
 
   return (
-    <>
-      <div className="page-title">
-        <h2>Maintenance Mode</h2>
-        <p>Blokir sementara akses seluruh User &amp; Admin. Super Admin tetap dapat masuk.</p>
+    <div className="maintenance-page">
+      <div className="maintenance-page-heading">
+        <span className="maintenance-eyebrow">PENGATURAN SISTEM</span>
+        <h2>Atur maintenance</h2>
+        <p>Kelola akses pengguna saat sistem sedang diperbaiki.</p>
       </div>
 
-      <div className="card">
-        <form onSubmit={submit} style={{ padding: 18, maxWidth: 640 }}>
-          <div className="form-group">
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <Toggle value={form.active} onChange={(v) => setForm((f) => ({ ...f, active: v }))} />
-              <strong>Aktifkan Maintenance sekarang</strong>
-            </label>
-          </div>
-          <div className="form-group">
-            <label>Judul</label>
-            <input className="form-control" value={form.title} onChange={set("title")} placeholder="Maintenance" />
-          </div>
-          <div className="form-group">
-            <label>Pesan</label>
-            <textarea className="form-control" rows="3" value={form.message} onChange={set("message")} placeholder="Sedang perbaikan sistem, mohon kembali nanti." />
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-            <div className="form-group">
-              <label>Mulai (opsional)</label>
-              <input className="form-control" type="datetime-local" value={form.start_at} onChange={set("start_at")} />
-            </div>
-            <div className="form-group">
-              <label>Selesai (opsional)</label>
-              <input className="form-control" type="datetime-local" value={form.end_at} onChange={set("end_at")} />
-            </div>
-          </div>
-          <p className="text-muted" style={{ fontSize: 13, margin: "4px 0 12px" }}>
-            Jika jadwal kosong, maintenance berjalan tanpa batas waktu sampai dinonaktifkan. Di luar jadwal yang ditentukan, sistem kembali normal otomatis.
-          </p>
-          <button className="btn btn-primary" type="submit" disabled={saving}>
-            {saving ? "Menyimpan..." : form.active ? "Simpan & Nyalakan" : "Simpan"}
-          </button>
-        </form>
+      <div className={`maintenance-status-card${form.active ? " is-active" : ""}`}>
+        <span className="maintenance-status-indicator" aria-hidden="true" />
+        <div className="maintenance-status-copy">
+          <strong>{form.active ? "Maintenance sedang aktif" : "Sistem berjalan normal"}</strong>
+          <span>
+            {form.active
+              ? "Akses User dan User Entry diblokir. Admin tetap dapat masuk."
+              : "Semua pengguna dapat mengakses sistem seperti biasa."}
+          </span>
+        </div>
+        <span className="maintenance-status-badge">{form.active ? "AKTIF" : "NORMAL"}</span>
       </div>
-    </>
+
+      <div className="maintenance-content-grid">
+        <section className="card maintenance-settings">
+          <div className="maintenance-card-heading">
+            <div>
+              <h3>Pengaturan maintenance</h3>
+              <p>Tentukan status dan pesan maintenance.</p>
+            </div>
+          </div>
+
+          <form onSubmit={submit} className="maintenance-form">
+            <div className={`maintenance-toggle-row${form.active ? " is-active" : ""}`}>
+              <div className="maintenance-toggle-copy">
+                <strong>Aktifkan maintenance</strong>
+                <span>Blokir sementara akses User &amp; User Entry.</span>
+              </div>
+              <label className="maintenance-switch" aria-label="Aktifkan Maintenance sekarang">
+                <Toggle value={form.active} onChange={(v) => setForm((f) => ({ ...f, active: v }))} />
+                <span className="maintenance-switch-track" aria-hidden="true"><span /></span>
+              </label>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="maintenance-title">Judul pengumuman</label>
+              <input id="maintenance-title" className="form-control" value={form.title} onChange={set("title")} placeholder="Contoh: Pemeliharaan sistem" />
+            </div>
+            <div className="form-group">
+              <label htmlFor="maintenance-message">Pesan untuk pengguna</label>
+              <textarea id="maintenance-message" className="form-control" rows="4" value={form.message} onChange={set("message")} placeholder="Sedang ada perbaikan sistem. Silakan kembali beberapa saat lagi." />
+            </div>
+
+            <div className="maintenance-form-footer">
+              <p>Maintenance langsung aktif saat dinyalakan dan tetap berjalan sampai dinonaktifkan.</p>
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "Menyimpan..." : form.active ? "Simpan & Nyalakan" : "Simpan Pengaturan"}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <aside className="maintenance-help-card">
+          <span className="maintenance-help-icon" aria-hidden="true">i</span>
+          <h3>Yang perlu diketahui</h3>
+          <p>Gunakan mode ini saat ada perbaikan agar pengguna mendapat informasi yang jelas.</p>
+          <ul>
+            <li>Admin tetap bisa masuk dan mengelola sistem.</li>
+            <li>Judul dan pesan akan ditampilkan kepada pengguna yang diblokir.</li>
+            <li>Atur waktu mulai dan selesai agar maintenance berjalan otomatis.</li>
+          </ul>
+        </aside>
+      </div>
+    </div>
   );
 }
 
@@ -2346,7 +2680,7 @@ export function AdminSettings() {
               <strong>Izinkan pendaftaran terbuka (User baru)</strong>
             </label>
             <p className="text-muted" style={{ margin: "6px 0 0", fontSize: 13 }}>
-              Bila dinonaktifkan, halaman daftar tidak digunakan; semua akun dibuat oleh Super Admin di panel
+              Bila dinonaktifkan, halaman daftar tidak digunakan; semua akun dibuat oleh Admin di panel
               User &amp; Admin Management.
             </p>
           </div>
@@ -2382,7 +2716,7 @@ export function AdminSettings() {
         <div className="card" style={{ padding: 18 }}>
           <h3 style={{ margin: "0 0 4px" }}>Keamanan &amp; Sesi</h3>
           <p className="text-muted" style={{ margin: "0 0 12px", fontSize: 13 }}>
-            Berlaku untuk pendaftaran baru, akun yang dibuat Super Admin, dan sesi login berikutnya.
+            Berlaku untuk pendaftaran baru, akun yang dibuat Admin, dan sesi login berikutnya.
           </p>
           <div className="form-group">
             <label>Durasi sesi login (hari)</label>
@@ -2424,41 +2758,7 @@ export function AdminSettings() {
 
 // ====== Halaman maintenance untuk User (tampilan baru) ======
 
-function useCountdown(target) {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (!target) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [target]);
-  if (!target) return null;
-  const diff = new Date(target).getTime() - now;
-  if (Number.isNaN(diff) || diff <= 0) return null;
-  const h = Math.floor(diff / 3600000);
-  const m = Math.floor((diff % 3600000) / 60000);
-  const s = Math.floor((diff % 60000) / 1000);
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${pad(h)}:${pad(m)}:${pad(s)}`;
-}
-
-function formatTanggalPanjang(v) {
-  try {
-    return new Date(v).toLocaleString("id-ID", {
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return "";
-  }
-}
-
 export function MaintenancePage({ maintenance, user, onLogout }) {
-  const countdown = useCountdown(maintenance?.end_at);
-  const endText = maintenance?.end_at ? formatTanggalPanjang(maintenance.end_at) : null;
-
   return (
     <div className="maint-user-page">
       <div className="maint-user-card">
@@ -2492,22 +2792,12 @@ export function MaintenancePage({ maintenance, user, onLogout }) {
           </p>
         )}
         <p className="maint-user-msg">
-          {maintenance?.message || "SISNERLING sedang dalam perawatan berkala untuk meningkatkan kualitas layanan. Akses dihentikan sementara dan akan kembali normal setelah selesai."}
+          {maintenance?.message || "SISNERLING sedang dalam perawatan berkala untuk meningkatkan kualitas layanan. Akses dihentikan sementara dan akan kembali normal setelah maintenance dinonaktifkan."}
         </p>
 
-        <div className="maint-user-schedule">
-          <div className="row">
-            <span>Perkiraan selesai</span>
-            <strong>{endText || "Menyusul — pantau berkala"}</strong>
-          </div>
-          {countdown && (
-            <div className="row countdown">
-              <span>Sisa waktu</span>
-              <strong className="timer">{countdown}</strong>
-            </div>
-          )}
-          <div className="bar"><span /></div>
-        </div>
+        <p className="maint-user-foot">
+          Akses akan kembali normal setelah maintenance dinonaktifkan oleh Admin.
+        </p>
 
         <div className="maint-user-actions">
           <button className="btn btn-outline" onClick={() => window.location.reload()}>
@@ -2517,9 +2807,6 @@ export function MaintenancePage({ maintenance, user, onLogout }) {
             Keluar / Ganti Akun
           </button>
         </div>
-        <p className="maint-user-foot">
-          Halaman ini akan kembali normal otomatis setelah maintenance selesai. Tidak perlu menghubungi admin kecuali keadaan mendesak.
-        </p>
       </div>
     </div>
   );
@@ -2530,10 +2817,6 @@ export function MaintenancePage({ maintenance, user, onLogout }) {
 // role === "admin" dan maintenance aktif: info jadwal + status lebih jelas.
 
 export function AdminMaintenanceBlockedPage({ maintenance, user, onLogout }) {
-  const endText = maintenance?.end_at ? formatTanggalPanjang(maintenance.end_at) : null;
-  const startText = maintenance?.start_at ? formatTanggalPanjang(maintenance.start_at) : null;
-  const countdown = useCountdown(maintenance?.end_at);
-
   return (
     <div className="maint-admin-page">
       <div className="maint-admin-card">
@@ -2553,28 +2836,27 @@ export function AdminMaintenanceBlockedPage({ maintenance, user, onLogout }) {
             <h1>{maintenance?.title || "Sistem Sedang Maintenance"}</h1>
             <p className="maint-admin-user">
               Halo, <strong>{user?.nama || "Admin"}</strong> ({user?.email || "admin"}). Akses
-              Admin dibatasi sementara oleh Super Admin.
+              User Entry dibatasi sementara oleh Admin.
             </p>
           </div>
         </div>
 
         <p className="maint-admin-msg">
-          {maintenance?.message || "Sistem sedang dalam perawatan. Seluruh akses Admin & User dihentikan sementara. Silakan kembali setelah maintenance selesai."}
+          {maintenance?.message || "Sistem sedang dalam perawatan. Akses User & User Entry dihentikan sementara. Silakan kembali setelah maintenance dinonaktifkan."}
         </p>
 
         <div className="maint-admin-grid">
           <div className="maint-admin-info">
-            <span className="label">Mulai</span>
-            <strong>{startText || "Sekarang"}</strong>
+            <span className="label">Status maintenance</span>
+            <strong>Aktif</strong>
           </div>
           <div className="maint-admin-info">
-            <span className="label">Perkiraan selesai</span>
-            <strong>{endText || "Menunggu info Super Admin"}</strong>
-            {countdown && <span className="maint-countdown">Sisa {countdown}</span>}
+            <span className="label">Akses pengguna</span>
+            <strong>Diblokir sementara</strong>
           </div>
           <div className="maint-admin-info">
             <span className="label">Yang tetap aktif</span>
-            <strong>Super Admin tetap dapat masuk</strong>
+            <strong>Admin tetap dapat masuk</strong>
           </div>
         </div>
 
@@ -2587,8 +2869,7 @@ export function AdminMaintenanceBlockedPage({ maintenance, user, onLogout }) {
           </button>
         </div>
         <p className="maint-admin-foot">
-          Butuh akses darurat? Hubungi Super Admin. Halaman ini otomatis kembali normal
-          setelah maintenance dinonaktifkan.
+          Halaman ini kembali normal setelah maintenance dinonaktifkan oleh Admin.
         </p>
       </div>
     </div>

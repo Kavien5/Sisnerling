@@ -2,19 +2,22 @@ const express = require("express");
 const { pool } = require("./db");
 const { requireRole } = require("./auth");
 const { normalizeJson, logAudit } = require("./auditLog");
+const { readNeracaCellValues, applyNeracaCellValues } = require("./neracaHutan");
+const { emitNeracaUpdate } = require("./realtime");
 
 const router = express.Router();
 
-// Halaman Audit Log & Restore hanya dapat diakses oleh Super Admin.
-router.use(requireRole("super_admin"));
+// Autentikasi sudah diwajibkan oleh middleware /api di server.js. Jangan
+// membatasi daftar ringkasan berdasarkan nama role: semua pengguna login dapat
+// membacanya, sementara endpoint detail dan pengelolaan tetap khusus admin.
 
 const MAX_PER_PAGE = 100;
 const RETENTION_HOURS = 72; // Kebijakan retensi 3 hari (72 jam)
 const WARNING_HOURS = 24;   // Notifikasi jika log kedaluwarsa dlm 24 jam ke depan
 
 // Helper: hitung sisa jam sebelum kedaluwarsa 72 jam
-function calculateExpiresIn(createdAt, isArchived) {
-  if (isArchived) return null; // Log yang diarsipkan tidak memiliki masa kedaluwarsa
+function calculateExpiresIn(createdAt, isArchived, isSaved = false) {
+  if (isArchived || isSaved) return null;
   const ageMs = Date.now() - new Date(createdAt).getTime();
   const remainingHours = (RETENTION_HOURS * 3600 * 1000 - ageMs) / (3600 * 1000);
   return Math.max(0, Math.round(remainingHours * 10) / 10);
@@ -26,8 +29,18 @@ function isActionRestorable(action, oldData, newData) {
   return restorableActions.includes(action) && (Boolean(oldData) || Boolean(newData));
 }
 
+function neracaCellKey(cell) {
+  return JSON.stringify([cell.datasetId, cell.sheet, cell.section, cell.row, cell.year]);
+}
+
+function badRestoreSelection(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
 // ===== Metadata untuk filter dropdown (user, action, module) & info retensi =====
-router.get("/meta", async (_req, res, next) => {
+router.get("/meta", requireRole("admin"), async (_req, res, next) => {
   try {
     const [users] = await pool.query(
       `SELECT u.id, u.nama, u.email, u.role FROM users u ORDER BY u.nama ASC`
@@ -53,7 +66,7 @@ router.get("/meta", async (_req, res, next) => {
 });
 
 // ===== Status Retensi & Peringatan Kedaluwarsa =====
-router.get("/retention-status", async (_req, res, next) => {
+router.get("/retention-status", requireRole("admin"), async (_req, res, next) => {
   try {
     // Total aktif (belum diarsipkan)
     const [[{ total_active }]] = await pool.query(
@@ -68,7 +81,7 @@ router.get("/retention-status", async (_req, res, next) => {
     // Log yang akan kedaluwarsa dalam 24 jam ke depan (dibuat antara 48 jam s/d 72 jam lalu)
     const [[{ expiring_soon }]] = await pool.query(
       `SELECT COUNT(*) AS expiring_soon FROM audit_logs
-       WHERE is_archived = 0
+       WHERE is_archived = 0 AND is_saved = 0
          AND created_at <= DATE_SUB(NOW(), INTERVAL ? HOUR)
          AND created_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)`,
       [RETENTION_HOURS - WARNING_HOURS, RETENTION_HOURS]
@@ -77,7 +90,7 @@ router.get("/retention-status", async (_req, res, next) => {
     // Log aktif yang sudah melewati batas 72 jam (menunggu siklus pembersihan)
     const [[{ expired_pending }]] = await pool.query(
       `SELECT COUNT(*) AS expired_pending FROM audit_logs
-       WHERE is_archived = 0 AND created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)`,
+       WHERE is_archived = 0 AND is_saved = 0 AND created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)`,
       [RETENTION_HOURS]
     );
 
@@ -151,9 +164,10 @@ router.get("/logs", async (req, res, next) => {
 
     const [rows] = await pool.query(
       `SELECT al.id, al.user_id, al.action, al.description, al.module, al.record_id,
-              al.old_data, al.new_data, al.ip_address, al.user_agent,
+              al.old_data, al.new_data, al.ip_address, al.user_agent, al.created_at, al.is_saved,
+              DATE_ADD(al.created_at, INTERVAL 3 DAY) AS expires_at,
               al.is_archived, al.archived_at, al.archived_by,
-              al.restored_at, al.restored_by, al.source_log_id, al.created_at,
+              al.restored_at, al.restored_by, al.source_log_id,
               u.nama AS nama_user, u.email AS email_user, u.role AS role_user,
               ur.nama AS nama_restorer, ua.nama AS nama_archiver
        FROM audit_logs al
@@ -166,10 +180,22 @@ router.get("/logs", async (req, res, next) => {
       [...params, perPage, (page - 1) * perPage]
     );
 
+    const isAdmin = req.user.role === "admin";
     const processedRows = rows.map((r) => {
       const oldD = normalizeJson(r.old_data);
       const newD = normalizeJson(r.new_data);
-      const expiresIn = calculateExpiresIn(r.created_at, r.is_archived);
+      if (!isAdmin) {
+        return {
+          id: r.id,
+          action: r.action,
+          description: r.description,
+          module: r.module,
+          created_at: r.created_at,
+          nama_user: r.nama_user,
+          role_user: r.role_user,
+        };
+      }
+      const expiresIn = calculateExpiresIn(r.created_at, r.is_archived, r.is_saved);
       return {
         ...r,
         old_data: oldD,
@@ -196,8 +222,45 @@ router.get("/logs", async (req, res, next) => {
   }
 });
 
+router.put("/logs/:id/saved", requireRole("admin"), async (req, res, next) => {
+  try {
+    if (!/^\d+$/.test(String(req.params.id)) || Number(req.params.id) < 1) {
+      return res.status(400).json({ error: "ID log tidak valid" });
+    }
+    if (!req.body || typeof req.body.isSaved !== "boolean") {
+      return res.status(400).json({ error: "Status simpan harus berupa boolean" });
+    }
+    const [result] = await pool.query(
+      "UPDATE audit_logs SET is_saved = ? WHERE id = ?",
+      [req.body.isSaved ? 1 : 0, req.params.id]
+    );
+    if (result.affectedRows === 0) {
+      const [[row]] = await pool.query("SELECT id FROM audit_logs WHERE id = ?", [req.params.id]);
+      if (!row) return res.status(404).json({ error: "Log tidak ditemukan" });
+    }
+    res.json({ id: Number(req.params.id), is_saved: req.body.isSaved });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete("/logs/:id", requireRole("admin"), async (req, res, next) => {
+  try {
+    if (!/^\d+$/.test(String(req.params.id)) || Number(req.params.id) < 1) {
+      return res.status(400).json({ error: "ID log tidak valid" });
+    }
+    const [result] = await pool.query("DELETE FROM audit_logs WHERE id = ?", [req.params.id]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Log tidak ditemukan" });
+    }
+    res.json({ id: Number(req.params.id), message: "Log audit berhasil dihapus" });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ===== Detail satu log =====
-router.get("/logs/:id", async (req, res, next) => {
+router.get("/logs/:id", requireRole("admin"), async (req, res, next) => {
   try {
     const [[row]] = await pool.query(
       `SELECT al.*, u.nama AS nama_user, u.email AS email_user, u.role AS role_user,
@@ -213,7 +276,7 @@ router.get("/logs/:id", async (req, res, next) => {
     row.old_data = normalizeJson(row.old_data);
     row.new_data = normalizeJson(row.new_data);
     row.is_archived = Boolean(row.is_archived);
-    row.expires_in_hours = calculateExpiresIn(row.created_at, row.is_archived);
+    row.expires_in_hours = calculateExpiresIn(row.created_at, row.is_archived, row.is_saved);
     row.is_expiring_soon = row.expires_in_hours !== null && row.expires_in_hours <= WARNING_HOURS;
     row.can_restore = isActionRestorable(row.action, row.old_data, row.new_data);
     row.is_restored = Boolean(row.restored_at);
@@ -224,7 +287,7 @@ router.get("/logs/:id", async (req, res, next) => {
 });
 
 // ===== Simpan Riwayat (Arsipkan satu log) =====
-router.post("/logs/:id/archive", async (req, res, next) => {
+router.post("/logs/:id/archive", requireRole("admin"), async (req, res, next) => {
   try {
     const logId = Number(req.params.id);
     const [[log]] = await pool.query("SELECT * FROM audit_logs WHERE id = ?", [logId]);
@@ -242,7 +305,7 @@ router.post("/logs/:id/archive", async (req, res, next) => {
 });
 
 // ===== Kembalikan ke Riwayat Aktif (Batal Arsip) =====
-router.post("/logs/:id/unarchive", async (req, res, next) => {
+router.post("/logs/:id/unarchive", requireRole("admin"), async (req, res, next) => {
   try {
     const logId = Number(req.params.id);
     const [[log]] = await pool.query("SELECT * FROM audit_logs WHERE id = ?", [logId]);
@@ -260,7 +323,7 @@ router.post("/logs/:id/unarchive", async (req, res, next) => {
 });
 
 // ===== Arsipkan Sekaligus (Batch Archive) =====
-router.post("/logs/batch-archive", async (req, res, next) => {
+router.post("/logs/batch-archive", requireRole("admin"), async (req, res, next) => {
   try {
     const ids = Array.isArray(req.body.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ error: "Pilih setidaknya satu riwayat untuk diarsipkan" });
@@ -277,11 +340,12 @@ router.post("/logs/batch-archive", async (req, res, next) => {
 });
 
 // ===== Arsipkan Semua Riwayat yang Akan Kedaluwarsa (<24 jam) =====
-router.post("/archive-expiring", async (req, res, next) => {
+router.post("/archive-expiring", requireRole("admin"), async (req, res, next) => {
   try {
     const [r] = await pool.query(
       `UPDATE audit_logs SET is_archived = 1, archived_at = NOW(), archived_by = ?
-       WHERE is_archived = 0 AND created_at <= DATE_SUB(NOW(), INTERVAL ? HOUR)`,
+       WHERE is_archived = 0 AND is_saved = 0
+         AND created_at <= DATE_SUB(NOW(), INTERVAL ? HOUR)`,
       [req.user.id, RETENTION_HOURS - WARNING_HOURS]
     );
 
@@ -301,7 +365,8 @@ async function purgeExpiredAuditLogs() {
   try {
     const [r] = await pool.query(
       `DELETE FROM audit_logs
-       WHERE is_archived = 0 AND created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)`,
+       WHERE is_archived = 0 AND is_saved = 0
+         AND created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)`,
       [RETENTION_HOURS]
     );
     if (r.affectedRows > 0) {
@@ -314,7 +379,7 @@ async function purgeExpiredAuditLogs() {
   }
 }
 
-router.post("/cleanup-expired", async (_req, res, next) => {
+router.post("/cleanup-expired", requireRole("admin"), async (_req, res, next) => {
   try {
     const deleted = await purgeExpiredAuditLogs();
     res.json({ message: `Pembersihan selesai. ${deleted} log kedaluwarsa dibersihkan.`, deleted });
@@ -324,7 +389,7 @@ router.post("/cleanup-expired", async (_req, res, next) => {
 });
 
 // ===== Pratinjau Restore (3 Kolom: Field | Nilai Saat Ini | Nilai Setelah Restore + Deteksi Konflik) =====
-router.get("/logs/:id/restore-preview", async (req, res, next) => {
+router.get("/logs/:id/restore-preview", requireRole("admin"), async (req, res, next) => {
   try {
     const logId = Number(req.params.id);
     const [[log]] = await pool.query(
@@ -372,6 +437,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
 
             diffRows.push({
               field: f,
+              selection_key: oldData[f] !== undefined ? f : null,
               current: currentVal,
               restore: targetVal,
               conflict: fieldConflict,
@@ -393,6 +459,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
           if (["id", "kode", "nama", "kategori_id", "jumlah", "harga", "tanggal", "status", "keterangan"].includes(k)) {
             diffRows.push({
               field: k,
+              selection_key: diffRows.length === 0 ? "__record__" : null,
               current: "(Terhapus / Tidak Ada)",
               restore: v,
               conflict: false,
@@ -409,6 +476,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
         } else {
           diffRows.push({
             field: "Status Data",
+            selection_key: "__record__",
             current: "Ada di database",
             restore: "(Dihapus / Dikembalikan ke sebelum ditambah)",
             conflict: false,
@@ -445,6 +513,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
 
           diffRows.push({
             field: `Nilai ${cellRef}`,
+            selection_key: "nilai",
             current: currentVal,
             restore: restoreVal,
             conflict: hasConflict,
@@ -455,6 +524,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
         // Formula edit restore
         diffRows.push({
           field: "Rumus Formula",
+          selection_key: "formula",
           current: "(Rumus Saat Ini)",
           restore: oldData.formula,
           conflict: false,
@@ -476,12 +546,48 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
           const restoreVal = oldData[f] !== undefined ? oldData[f] : currentVal;
           diffRows.push({
             field: f,
+            selection_key: log.action === "delete"
+              ? (diffRows.length === 0 ? "__record__" : null)
+              : oldData[f] !== undefined ? f : null,
             current: currentVal,
             restore: restoreVal,
             conflict: false,
             changed: String(currentVal) !== String(restoreVal),
           });
         }
+      }
+    }
+    // --- Kasus 4: Input & Pengolahan Neraca ---
+    else if (log.module === "neraca" && Array.isArray(oldData.cells) && oldData.cells.length) {
+      try {
+        const currentCells = readNeracaCellValues(oldData.cells);
+        const restoreValues = new Map(oldData.cells.map((cell) => [neracaCellKey(cell), cell.value]));
+        const expectedCells = new Map((Array.isArray(newData.cells) ? newData.cells : []).map((cell) => [
+          neracaCellKey(cell),
+          cell.value,
+        ]));
+        targetSummary = `Input & Pengolahan Neraca (${oldData.cells.length} nilai)`;
+        currentCells.forEach((cell) => {
+          const key = neracaCellKey(cell);
+          const expected = expectedCells.get(key);
+          const conflict = expected !== undefined && String(cell.value) !== String(expected);
+          if (conflict) hasConflict = true;
+          const restoreValue = restoreValues.get(key);
+          diffRows.push({
+            field: `${cell.sheet} / ${cell.row} / ${cell.year}`,
+            selection_key: key,
+            current: cell.value,
+            restore: restoreValue,
+            conflict,
+            changed: String(cell.value) !== String(restoreValue),
+          });
+        });
+        if (hasConflict) {
+          conflictReason = "Nilai neraca telah berubah setelah log ini dibuat. Restore akan mengembalikan hanya nilai dalam log ini.";
+        }
+      } catch (err) {
+        canRestore = false;
+        conflictReason = err.message;
       }
     }
     // --- Kasus Umum / Fallback ---
@@ -491,6 +597,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
       allKeys.forEach((k) => {
         diffRows.push({
           field: k,
+          selection_key: null,
           current: newData[k] !== undefined ? newData[k] : "–",
           restore: oldData[k] !== undefined ? oldData[k] : "–",
           conflict: false,
@@ -518,7 +625,7 @@ router.get("/logs/:id/restore-preview", async (req, res, next) => {
 });
 
 // ===== Eksekusi Restore (Undo / Pemulihan Data Nyata ke Database) =====
-router.post("/logs/:id/restore", async (req, res, next) => {
+router.post("/logs/:id/restore", requireRole("admin"), async (req, res, next) => {
   const connection = await pool.getConnection();
   try {
     const logId = Number(req.params.id);
@@ -534,6 +641,15 @@ router.post("/logs/:id/restore", async (req, res, next) => {
     if (!oldData && !newData) {
       connection.release();
       return res.status(400).json({ error: "Tidak ada data riwayat yang dapat dipulihkan dari log ini." });
+    }
+
+    const requestedFields = req.body?.selected_fields;
+    if (requestedFields !== undefined && (!Array.isArray(requestedFields) || requestedFields.some((field) => typeof field !== "string"))) {
+      throw badRestoreSelection("Pilihan field pemulihan tidak valid.");
+    }
+    const selectedFields = requestedFields === undefined ? null : new Set(requestedFields);
+    if (selectedFields && selectedFields.size === 0) {
+      throw badRestoreSelection("Pilih setidaknya satu perubahan untuk dipulihkan.");
     }
 
     await connection.beginTransaction();
@@ -556,33 +672,31 @@ router.post("/logs/:id/restore", async (req, res, next) => {
         }
         preRestoreState = cur;
 
-        const formulasJson = oldData.formulas ? (typeof oldData.formulas === "string" ? oldData.formulas : JSON.stringify(oldData.formulas)) : null;
-        const nilaiJson = oldData.nilai ? (typeof oldData.nilai === "string" ? oldData.nilai : JSON.stringify(oldData.nilai)) : null;
-
-        await connection.query(
-          `UPDATE data_barang SET
-             kode = ?, nama = ?, kategori_id = ?, jumlah = ?, harga = ?,
-             tanggal = ?, status = ?, keterangan = ?, formulas = ?, nilai = ?,
-             versi = versi + 1, updated_by = ?
-           WHERE id = ?`,
-          [
-            oldData.kode !== undefined ? oldData.kode : cur.kode,
-            oldData.nama !== undefined ? oldData.nama : cur.nama,
-            oldData.kategori_id !== undefined ? oldData.kategori_id : cur.kategori_id,
-            oldData.jumlah !== undefined ? Number(oldData.jumlah) : cur.jumlah,
-            oldData.harga !== undefined ? Number(oldData.harga) : cur.harga,
-            oldData.tanggal ? String(oldData.tanggal).slice(0, 10) : cur.tanggal,
-            oldData.status || cur.status,
-            oldData.keterangan !== undefined ? oldData.keterangan : cur.keterangan,
-            formulasJson,
-            nilaiJson,
-            req.user.id,
-            log.record_id,
-          ]
+        const restorableFields = ["kode", "nama", "kategori_id", "jumlah", "harga", "tanggal", "status", "keterangan"];
+        const fieldsToRestore = restorableFields.filter((field) =>
+          oldData[field] !== undefined && (!selectedFields || selectedFields.has(field))
         );
-        postRestoreState = oldData;
+        if (!fieldsToRestore.length || (selectedFields && fieldsToRestore.length !== selectedFields.size)) {
+          throw badRestoreSelection("Pilihan field pemulihan tidak valid atau tidak berisi perubahan yang dapat dipulihkan.");
+        }
+        const values = fieldsToRestore.map((field) => {
+          const value = oldData[field];
+          if (field === "jumlah" || field === "harga") return value === null ? null : Number(value);
+          if (field === "tanggal" && value) return String(value).slice(0, 10);
+          return value;
+        });
+        const updates = fieldsToRestore.map((field) => `${field} = ?`);
+        updates.push("versi = versi + 1", "updated_by = ?");
+        await connection.query(
+          `UPDATE data_barang SET ${updates.join(", ")} WHERE id = ?`,
+          [...values, req.user.id, log.record_id]
+        );
+        postRestoreState = { ...cur, ...Object.fromEntries(fieldsToRestore.map((field, index) => [field, values[index]])) };
         restoredDescription = `Memulihkan perubahan data barang "${oldData.nama || cur.nama}" (#${log.record_id}) ke kondisi sebelum aktivitas #${log.id}`;
       } else if (log.action === "delete") {
+        if (selectedFields && (selectedFields.size !== 1 || !selectedFields.has("__record__"))) {
+          throw badRestoreSelection("Pemulihan data yang dihapus harus dipilih sebagai satu kesatuan.");
+        }
         // Pulihkan baris yang terhapus
         const formulasJson = oldData.formulas ? (typeof oldData.formulas === "string" ? oldData.formulas : JSON.stringify(oldData.formulas)) : null;
         const nilaiJson = oldData.nilai ? (typeof oldData.nilai === "string" ? oldData.nilai : JSON.stringify(oldData.nilai)) : null;
@@ -612,6 +726,9 @@ router.post("/logs/:id/restore", async (req, res, next) => {
         postRestoreState = oldData;
         restoredDescription = `Mengembalikan data yang dihapus "${oldData.nama || "-"}" dari log #${log.id}`;
       } else if (log.action === "create") {
+        if (selectedFields && (selectedFields.size !== 1 || !selectedFields.has("__record__"))) {
+          throw badRestoreSelection("Pembatalan data yang ditambahkan harus dipilih sebagai satu kesatuan.");
+        }
         // Undo create = hapus record yang sempat ditambah
         const [[cur]] = await connection.query("SELECT * FROM data_barang WHERE id = ?", [log.record_id]);
         preRestoreState = cur;
@@ -627,6 +744,9 @@ router.post("/logs/:id/restore", async (req, res, next) => {
       const colNo = oldData?.col || newData?.col;
 
       if (sheetId && rowNo && colNo && oldData.nilai !== undefined) {
+        if (selectedFields && (selectedFields.size !== 1 || !selectedFields.has("nilai"))) {
+          throw badRestoreSelection("Pilihan field pemulihan statistik tidak valid.");
+        }
         const [[currCell]] = await connection.query(
           "SELECT * FROM statistical_cells WHERE sheet_id = ? AND row_no = ? AND col_no = ? FOR UPDATE",
           [sheetId, rowNo, colNo]
@@ -640,6 +760,9 @@ router.post("/logs/:id/restore", async (req, res, next) => {
         postRestoreState = { sheet_id: sheetId, row: rowNo, col: colNo, nilai: oldData.nilai };
         restoredDescription = `Memulihkan nilai sel statistik (${oldData.cellRef || `R${rowNo}C${colNo}`}) ke nilai ${oldData.nilai ?? "(kosong)"}`;
       } else if (oldData?.formula) {
+        if (selectedFields && (selectedFields.size !== 1 || !selectedFields.has("formula"))) {
+          throw badRestoreSelection("Pilihan field pemulihan statistik tidak valid.");
+        }
         await connection.query(
           "UPDATE statistical_cells SET formula = ?, formula_fallback = 0, versi = versi + 1, updated_by = ? WHERE sheet_id = ? AND row_no = ? AND col_no = ?",
           [oldData.formula, req.user.id, sheetId, rowNo, colNo]
@@ -652,18 +775,39 @@ router.post("/logs/:id/restore", async (req, res, next) => {
       targetType = "kategori";
       targetId = log.record_id;
       if (log.action === "update" && oldData) {
+        const fields = ["nama_kategori", "deskripsi", "icon"].filter((field) =>
+          oldData[field] !== undefined && (!selectedFields || selectedFields.has(field))
+        );
+        if (!fields.length || (selectedFields && fields.length !== selectedFields.size)) {
+          throw badRestoreSelection("Pilihan field pemulihan kategori tidak valid atau tidak berisi perubahan yang dapat dipulihkan.");
+        }
         await connection.query(
-          "UPDATE kategori SET nama_kategori = ?, deskripsi = ?, icon = ? WHERE id = ?",
-          [oldData.nama_kategori, oldData.deskripsi || null, oldData.icon || null, log.record_id]
+          `UPDATE kategori SET ${fields.map((field) => `${field} = ?`).join(", ")} WHERE id = ?`,
+          [...fields.map((field) => oldData[field]), log.record_id]
         );
         restoredDescription = `Memulihkan kategori "${oldData.nama_kategori}" ke kondisi sebelum log #${log.id}`;
       } else if (log.action === "delete" && oldData) {
+        if (selectedFields && (selectedFields.size !== 1 || !selectedFields.has("__record__"))) {
+          throw badRestoreSelection("Pemulihan kategori yang dihapus harus dipilih sebagai satu kesatuan.");
+        }
         await connection.query(
           "INSERT INTO kategori (id, nama_kategori, deskripsi, icon) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE nama_kategori = VALUES(nama_kategori)",
           [log.record_id, oldData.nama_kategori, oldData.deskripsi || null, oldData.icon || null]
         );
         restoredDescription = `Mengembalikan kategori "${oldData.nama_kategori}" yang terhapus dari log #${log.id}`;
       }
+    }
+    // 4. Restore Input & Pengolahan Neraca
+    else if (log.module === "neraca" && Array.isArray(oldData.cells) && oldData.cells.length) {
+      const cellsToRestore = selectedFields
+        ? oldData.cells.filter((cell) => selectedFields.has(neracaCellKey(cell)))
+        : oldData.cells;
+      if (!cellsToRestore.length || (selectedFields && selectedFields.size !== cellsToRestore.length)) {
+        throw badRestoreSelection("Pilihan sel neraca tidak valid atau tidak berisi perubahan yang dapat dipulihkan.");
+      }
+      preRestoreState = { cells: await applyNeracaCellValues(cellsToRestore) };
+      postRestoreState = { cells: cellsToRestore };
+      restoredDescription = `Memulihkan ${cellsToRestore.length} dari ${oldData.cells.length} nilai neraca ke kondisi sebelum aktivitas #${log.id}`;
     }
     // 4. Undoing a Previous Restore (Redo capability)
     else if (log.action === "restore") {
@@ -680,9 +824,10 @@ router.post("/logs/:id/restore", async (req, res, next) => {
     );
 
     await connection.commit();
+    if (log.module === "neraca") emitNeracaUpdate({ action: "restore" });
 
     // Catat tindakan restore sebagai audit log baru yang dapat ditelusuri
-    logAudit({
+    await logAudit({
       userId: req.user.id,
       action: "restore",
       module: log.module,

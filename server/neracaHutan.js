@@ -1,13 +1,36 @@
-﻿const fs = require("fs");
-const path = require("path");
 const express = require("express");
+const { logAudit } = require("./auditLog");
+const { pool } = require("./db");
+const { requireRole } = require("./auth");
 const ExcelJS = require("exceljs");
 
-const DATA_DIR = path.join(__dirname, "data");
-const STATE_FILE = process.env.NERACA_STATE_FILE
-  ? path.resolve(process.env.NERACA_STATE_FILE)
-  : path.join(DATA_DIR, "neraca_hutan.json");
 const REGIONAL_SHEETS = ["Jati Jawa", "Rimba Jawa", "Rimba Luar Jawa"];
+const OPENING_STOCK_ENTRY_YEAR = "2020";
+const TIMBER_SHEETS = [
+  "Jati Jawa",
+  "Rimba Jawa",
+  "Rimba Luar Jawa",
+  "Rekap JJ",
+  "Rekap RJ",
+  "Rekap RLJ",
+  "Rekap",
+];
+const TIMBER_INPUT_FIELDS = [
+  "persediaanAwal",
+  "pertumbuhan",
+  "penanaman",
+  "konversiKerusakan",
+  "penebangan",
+  "bondRate",
+  "gos",
+  "moneterAwal",
+  "moneterPertumbuhan",
+  "moneterPenanaman",
+  "moneterKerusakan",
+  "moneterPenebangan",
+  "moneterRevaluasi",
+  "moneterAkhir",
+];
 
 // Teks label dari sel Excel: mendukung string, angka, richText, hyperlink, dan
 // hasil formula. String() biasa akan menghasilkan "[object Object]" untuk sel
@@ -44,6 +67,10 @@ const REGIONAL_ROW_SECTION = {
   penebangan: "physical",
   unitRent: "rent",
 };
+
+function isOpeningStockAutoYear(year, yearIndex) {
+  return yearIndex > 0 && String(year) !== OPENING_STOCK_ENTRY_YEAR;
+}
 
 // Pemetaan label baris pada workbook LK Neraca Hutan asli (format lama) ke id
 // baris input internal. "STOP" menandai mulai blok Neraca Moneter yang barisnya
@@ -168,12 +195,12 @@ function detectWideUnitRent(ws, includeHidden) {
 }
 
 function round2(val) {
-  if (isNaN(val)) return 0;
+  if (!Number.isFinite(val)) return 0;
   return Math.round(val * 100) / 100;
 }
 
 function round4(val) {
-  if (isNaN(val)) return 0;
+  if (!Number.isFinite(val)) return 0;
   return Math.round(val * 10000) / 10000;
 }
 
@@ -192,6 +219,7 @@ function calculateRegionalSheet(sheetData) {
   phys.penebangan = phys.penebangan || {};
   phys.perubahanNeto = {};
   phys.persediaanAkhir = {};
+  phys.perkiraanCadangan = {};
   phys.lajuPertumbuhanAkhir = {};
 
   rent.unitRent = rent.unitRent || {};
@@ -215,9 +243,11 @@ function calculateRegionalSheet(sheetData) {
     const yr = years[i];
     const prevYr = i > 0 ? years[i - 1] : null;
 
-    if (i > 0 && prevYr) {
+    if (isOpeningStockAutoYear(yr, i) && prevYr) {
       phys.persediaanAwal[yr] = phys.persediaanAkhir[prevYr] !== undefined ? phys.persediaanAkhir[prevYr] : 0;
-    } else {
+    } else if (i > 0 && prevYr && phys.persediaanAwal[yr] === undefined) {
+      phys.persediaanAwal[yr] = phys.persediaanAkhir[prevYr] !== undefined ? phys.persediaanAkhir[prevYr] : 0;
+    } else if (i === 0 || phys.persediaanAwal[yr] === null || phys.persediaanAwal[yr] === "") {
       phys.persediaanAwal[yr] = parseFloat(phys.persediaanAwal[yr]) || 0;
     }
 
@@ -232,6 +262,7 @@ function calculateRegionalSheet(sheetData) {
 
     const akhirFisik = round2(awalFisik + netoFisik);
     phys.persediaanAkhir[yr] = akhirFisik;
+    phys.perkiraanCadangan[yr] = tebangFisik > 0 ? round2(akhirFisik / tebangFisik) : 0;
 
     if (i > 0 && prevYr && phys.persediaanAkhir[prevYr]) {
       const prevAkhirFisik = phys.persediaanAkhir[prevYr];
@@ -311,6 +342,7 @@ function calculateNationalSheet(allSheets, years) {
       penebangan: {},
       perubahanNeto: {},
       persediaanAkhir: {},
+      perkiraanCadangan: {},
       lajuPertumbuhanAkhir: {},
     },
     rent: {
@@ -349,6 +381,7 @@ function calculateNationalSheet(allSheets, years) {
     indonesia.physical.penebangan[yr] = tebang;
     indonesia.physical.perubahanNeto[yr] = neto;
     indonesia.physical.persediaanAkhir[yr] = akhir;
+    indonesia.physical.perkiraanCadangan[yr] = tebang > 0 ? round2(akhir / tebang) : 0;
 
     if (i > 0 && prevYr && indonesia.physical.persediaanAkhir[prevYr]) {
       const prevAkhir = indonesia.physical.persediaanAkhir[prevYr];
@@ -588,13 +621,36 @@ function getInitialSpreadsheetData() {
 let state = null;
 
 const DEFAULT_DATASET_NAME = "Baseline (Acuan BPS)";
+const NERACA_STATE_KEY = "default";
 
-function save() {
+async function save() {
   if (!state) return;
   state.meta = state.meta || {};
   state.meta.updatedAt = new Date().toISOString();
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), "utf8");
+  await pool.query(
+    `INSERT INTO neraca_hutan_state (state_key, state_json) VALUES (?, ?)
+     ON DUPLICATE KEY UPDATE state_json = VALUES(state_json)`,
+    [NERACA_STATE_KEY, JSON.stringify(state)]
+  );
+}
+
+async function initNeracaState() {
+  const [[row]] = await pool.query(
+    "SELECT state_json FROM neraca_hutan_state WHERE state_key = ?",
+    [NERACA_STATE_KEY]
+  );
+  if (row && row.state_json) {
+    const normalized = normalizeState(
+      typeof row.state_json === "string" ? JSON.parse(row.state_json) : row.state_json
+    );
+    if (normalized) {
+      state = normalized;
+      return state;
+    }
+  }
+  state = freshState();
+  await save();
+  return state;
 }
 
 function newDatasetId() {
@@ -638,21 +694,10 @@ function freshState() {
 }
 
 function loadOrInit() {
-  if (state) return state;
-  try {
-    if (fs.existsSync(STATE_FILE)) {
-      const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
-      const normalized = normalizeState(raw);
-      if (normalized) {
-        state = normalized;
-        return state;
-      }
-    }
-  } catch (err) {
-    console.error("Gagal memuat neraca_hutan.json, menginisialisasi ulang:", err.message);
+  if (!state) {
+    state = freshState();
+    save().catch((err) => console.error("[neraca] gagal menyimpan state awal:", err.message));
   }
-  state = freshState();
-  save();
   return state;
 }
 
@@ -662,6 +707,7 @@ function datasetList() {
     id: d.id,
     name: d.name,
     source: d.source,
+    sourceFilename: d.sourceFilename || null,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
     years: (d.data && d.data.years) || [],
@@ -674,21 +720,115 @@ function activeDataset() {
   return s.datasets.find((d) => d.id === s.activeDatasetId) || s.datasets[0];
 }
 
+function getDataset(id) {
+  if (!id) return activeDataset();
+  const dataset = loadOrInit().datasets.find((d) => d.id === id);
+  if (!dataset) {
+    const err = new Error("Dataset tujuan tidak ditemukan!");
+    err.status = 404;
+    throw err;
+  }
+  return dataset;
+}
+
 function activeData() {
   return activeDataset().data;
 }
 
+function getNeracaCellValue(cell) {
+  if (
+    !cell ||
+    !cell.datasetId ||
+    !cell.sheet ||
+    !cell.section ||
+    !cell.row ||
+    !cell.year
+  ) {
+    const err = new Error("Identitas sel neraca yang akan dipulihkan tidak lengkap.");
+    err.status = 400;
+    throw err;
+  }
+  const ds = getDataset(cell.datasetId);
+  const sheetObj = ds.data.sheets[cell.sheet];
+  if (!sheetObj) {
+    const err = new Error(`Sheet "${cell.sheet}" tidak ditemukan pada dataset yang akan dipulihkan.`);
+    err.status = 404;
+    throw err;
+  }
+  if (cell.section === "data_penunjang") {
+    if (cell.sheet !== "Data Penunjang") {
+      const err = new Error("Sheet data penunjang pada snapshot tidak valid.");
+      err.status = 400;
+      throw err;
+    }
+    const record = (sheetObj.records || []).find((item) => item.id === cell.row);
+    if (!record || !ds.data.years.includes(String(cell.year))) {
+      const err = new Error("Sel neraca yang akan dipulihkan tidak ditemukan.");
+      err.status = 404;
+      throw err;
+    }
+    return record.values[cell.year] ?? 0;
+  }
+  if (
+    !REGIONAL_SHEETS.includes(cell.sheet) ||
+    REGIONAL_ROW_SECTION[cell.row] !== cell.section ||
+    !ds.data.years.includes(String(cell.year))
+  ) {
+    const err = new Error("Sel neraca yang akan dipulihkan tidak valid.");
+    err.status = 400;
+    throw err;
+  }
+  return sheetObj[cell.section]?.[cell.row]?.[cell.year] ?? 0;
+}
+
+function readNeracaCellValues(cells) {
+  if (!Array.isArray(cells) || !cells.length) {
+    const err = new Error("Snapshot perubahan neraca tidak valid.");
+    err.status = 400;
+    throw err;
+  }
+  return cells.map((cell) => ({ ...cell, value: getNeracaCellValue(cell) }));
+}
+
+async function applyNeracaCellValues(cells) {
+  const current = readNeracaCellValues(cells);
+  if (cells.some((cell) => !Number.isFinite(Number(cell.value)))) {
+    const err = new Error("Nilai pada snapshot neraca tidak valid.");
+    err.status = 400;
+    throw err;
+  }
+  const datasets = new Map();
+  cells.forEach((cell) => {
+    const ds = getDataset(cell.datasetId);
+    if (!datasets.has(ds.id)) datasets.set(ds.id, ds);
+    const sheetObj = ds.data.sheets[cell.sheet];
+    if (cell.section === "data_penunjang") {
+      const record = sheetObj.records.find((item) => item.id === cell.row);
+      record.values[cell.year] = Number(cell.value);
+    } else {
+      if (!sheetObj[cell.section][cell.row]) sheetObj[cell.section][cell.row] = {};
+      sheetObj[cell.section][cell.row][cell.year] = Number(cell.value);
+    }
+  });
+  datasets.forEach((ds) => {
+    recalculateAll(ds.data);
+    ds.updatedAt = new Date().toISOString();
+  });
+  await save();
+  return current;
+}
+
 // Response lengkap ke klien: data dataset aktif + daftar dataset.
-function neracaResponse() {
-  const data = activeData();
+function neracaResponse(datasetId = null) {
+  const dataset = datasetId ? getDataset(datasetId) : activeDataset();
   return {
-    ...data,
-    activeDatasetId: loadOrInit().activeDatasetId,
+    ...dataset.data,
+    activeDatasetId: dataset.id,
     datasets: datasetList(),
   };
 }
 
-function selectDataset(id) {
+async function selectDataset(id) {
   const s = loadOrInit();
   if (!s.datasets.some((d) => d.id === id)) {
     const err = new Error("Dataset tidak ditemukan!");
@@ -696,11 +836,11 @@ function selectDataset(id) {
     throw err;
   }
   s.activeDatasetId = id;
-  save();
+  await save();
   return s;
 }
 
-function renameDataset(id, name) {
+async function renameDataset(id, name) {
   const s = loadOrInit();
   const ds = s.datasets.find((d) => d.id === id);
   if (!ds) {
@@ -716,11 +856,11 @@ function renameDataset(id, name) {
   }
   ds.name = clean.slice(0, 120);
   ds.updatedAt = new Date().toISOString();
-  save();
+  await save();
   return s;
 }
 
-function deleteDataset(id) {
+async function deleteDataset(id) {
   const s = loadOrInit();
   if (s.datasets.length <= 1) {
     const err = new Error("Minimal harus ada satu dataset. Dataset terakhir tidak dapat dihapus.");
@@ -735,11 +875,11 @@ function deleteDataset(id) {
   }
   s.datasets.splice(idx, 1);
   if (s.activeDatasetId === id) s.activeDatasetId = s.datasets[0].id;
-  save();
+  await save();
   return s;
 }
 
-function addYear(year) {
+async function addYear(year) {
   const ds = activeDataset();
   const data = ds.data;
   let target = year === undefined || year === null ? "" : String(year).trim();
@@ -779,12 +919,12 @@ function addYear(year) {
 
   recalculateAll(data);
   ds.updatedAt = new Date().toISOString();
-  save();
+  await save();
   return data;
 }
 
-function updateCell({ sheet, section, row, year, value }) {
-  const ds = activeDataset();
+async function updateCell({ datasetId, sheet, section, row, year, value }) {
+  const ds = getDataset(datasetId);
   const data = ds.data;
   const sheetObj = data.sheets[sheet];
   if (!sheetObj) {
@@ -807,15 +947,15 @@ function updateCell({ sheet, section, row, year, value }) {
 
   recalculateAll(data);
   ds.updatedAt = new Date().toISOString();
-  save();
+  await save();
   return data;
 }
 
-function resetData() {
+async function resetData() {
   const ds = activeDataset();
   ds.data = getInitialSpreadsheetData();
   ds.updatedAt = new Date().toISOString();
-  save();
+  await save();
   return ds.data;
 }
 
@@ -1281,11 +1421,10 @@ async function createDatasetFromImport(buffer, name, options = {}) {
   wb.eachSheet((ws) => {
     if (!includeHidden && ws.state && ws.state !== "visible") return;
     const cells = [];
-    for (let r = 1; r <= ws.rowCount; r++) {
-      for (let c = 1; c <= ws.columnCount; c++) {
-        const cell = ws.getRow(r).getCell(c);
+    ws.eachRow({ includeEmpty: false }, (row, r) => {
+      row.eachCell({ includeEmpty: false }, (cell, c) => {
         const raw = cell.value;
-        if (raw === null || raw === undefined || raw === "") continue;
+        if (raw === null || raw === undefined || raw === "") return;
         let v = null;
         let t = "text";
         if (typeof raw === "number") { v = raw; t = "number"; }
@@ -1301,12 +1440,12 @@ async function createDatasetFromImport(buffer, name, options = {}) {
           else { v = cellText(raw); }
         } else { v = String(raw); }
         if (v === null || v === "" || v === undefined) {
-          if (t !== "formula-empty") continue;
+          if (t !== "formula-empty") return;
           v = "";
         }
         cells.push({ r, c, v, t });
-      }
-    }
+      });
+    });
     rawSheets.push({
       name: ws.name,
       state: ws.state || "visible",
@@ -1329,7 +1468,7 @@ async function createDatasetFromImport(buffer, name, options = {}) {
   if (!skipSave) {
     s.datasets.push(ds);
     s.activeDatasetId = ds.id;
-    save();
+    await save();
   }
 
   console.log(
@@ -1367,36 +1506,552 @@ async function reimportActiveDataset(includeHidden) {
   ds.sourceFilename = newDs.sourceFilename;
   ds.updatedAt = new Date().toISOString();
   s.activeDatasetId = ds.id;
-  save();
+  await save();
   console.log(
     `[neraca-reimport] OK "${ds.name}": ${stats.cells} sel, hidden=${includeHidden ? "disertakan" : "dilewati"}`
   );
   return { stats };
 }
 
-function createNeracaRouter() {
+function createNeracaRouter({ onChange } = {}) {
   const router = express.Router();
+  const notifyChange = (action) => {
+    if (onChange) onChange({ action, updatedAt: new Date().toISOString() });
+  };
+  const logActivity = (req, action, description, recordId = null) => {
+    return logAudit({
+      userId: req.user.id,
+      action,
+      module: "neraca",
+      description,
+      recordId,
+      req,
+    });
+  };
 
-  router.get("/", (_req, res) => {
-    res.json(neracaResponse());
-  });
-
-  router.post("/cell", (req, res) => {
-    const { sheet, section, row, year, value } = req.body || {};
-    if (!sheet || !section || !row || !year) {
-      return res.status(400).json({ error: "Parameter sheet, section, row, dan year wajib diisi!" });
+  const taskSelect = `
+    SELECT t.*,
+           DATE_FORMAT(t.deadline_at, '%Y-%m-%dT%H:%i:%sZ') AS deadline_at_utc,
+           COALESCE(u.nama, t.assignee_name) AS recipient_name,
+           creator.nama AS creator_name, reviewer.nama AS reviewer_name
+    FROM neraca_tasks t
+    LEFT JOIN users u ON u.id = t.assignee_id
+    LEFT JOIN users creator ON creator.id = t.created_by
+    LEFT JOIN users reviewer ON reviewer.id = t.reviewed_by`;
+  const taskResponse = (task, existingDatasetIds) => {
+    const { deadline_at_utc, ...record } = task;
+    return {
+      ...record,
+      deadline_at: deadline_at_utc || record.deadline_at,
+      dataset_available: existingDatasetIds.has(String(task.dataset_id)),
+    };
+  };
+  const getTask = async (id) => {
+    const [[task]] = await pool.query(`${taskSelect} WHERE t.id = ?`, [id]);
+    return task || null;
+  };
+  const parseDeadline = (value) => {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) {
+      const err = new Error("Tenggat waktu wajib diisi dengan tanggal yang valid.");
+      err.status = 400;
+      throw err;
     }
+    return date.toISOString().slice(0, 19).replace("T", " ");
+  };
+  const ensureTaskWriteAccess = async (req, taskId, datasetId) => {
+    if (req.user.role !== "user_entry") return;
+    const [[boundTask]] = await pool.query(
+      "SELECT id FROM neraca_tasks WHERE dataset_id = ? LIMIT 1",
+      [String(datasetId)]
+    );
+    if (!boundTask) return;
+    if (!taskId) {
+      const err = new Error("Pilih dan mulai tugas Neraca yang terkait sebelum menyimpan data.");
+      err.status = 403;
+      throw err;
+    }
+    const [[task]] = await pool.query(
+      "SELECT id, assignee_id, dataset_id, status FROM neraca_tasks WHERE id = ?",
+      [Number(taskId)]
+    );
+    if (!task || Number(task.assignee_id) !== Number(req.user.id)) {
+      const err = new Error("Tugas tidak ditemukan atau bukan milik akun Anda.");
+      err.status = 403;
+      throw err;
+    }
+    if (String(task.dataset_id) !== String(datasetId)) {
+      const err = new Error("Dataset tidak sesuai dengan tugas yang dipilih.");
+      err.status = 403;
+      throw err;
+    }
+    if (task.status !== "in_progress") {
+      const err = new Error("Tugas harus berstatus Sedang dikerjakan untuk menyimpan perubahan.");
+      err.status = 409;
+      throw err;
+    }
+  };
+
+  router.get("/", (req, res) => {
     try {
-      updateCell({ sheet, section, row, year, value });
-      res.json({ message: "Sel berhasil diperbarui dan formulasi dihitung ulang!", ...neracaResponse() });
+      res.json(neracaResponse(req.query.datasetId || null));
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
     }
   });
 
-  router.post("/tahun", (req, res) => {
+  router.get("/tasks", requireRole("user_entry", "admin"), async (req, res) => {
     try {
-      const data = addYear(req.body ? req.body.year : undefined);
+      const isAdmin = req.user.role === "admin";
+      const where = isAdmin ? "" : "WHERE t.assignee_id = ?";
+      const params = isAdmin ? [] : [req.user.id];
+      const [rows] = await pool.query(
+        `${taskSelect} ${where}
+         ORDER BY FIELD(t.status, 'submitted', 'revision_requested', 'in_progress', 'not_started', 'completed'),
+                  t.deadline_at ASC, t.updated_at DESC`,
+        params
+      );
+      const datasetIds = new Set(loadOrInit().datasets.map((dataset) => String(dataset.id)));
+      res.json(rows.map((task) => taskResponse(task, datasetIds)));
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.get("/results", requireRole("admin"), async (_req, res) => {
+    try {
+      const [rows] = await pool.query(
+        `${taskSelect}
+         WHERE t.status IN ('submitted', 'completed')
+         ORDER BY t.submitted_at DESC, t.updated_at DESC`
+      );
+      const datasets = loadOrInit().datasets;
+      const existingDatasetIds = new Set(datasets.map((dataset) => String(dataset.id)));
+      const tasks = rows.map((task) => taskResponse(task, existingDatasetIds));
+      const tasksByDataset = new Map();
+      tasks.forEach((task) => {
+        const datasetId = String(task.dataset_id);
+        if (task.dataset_available && !tasksByDataset.has(datasetId)) {
+          tasksByDataset.set(datasetId, task);
+        }
+      });
+
+      const yearlyTotals = new Map();
+      tasksByDataset.forEach((task, datasetId) => {
+        const dataset = datasets.find((item) => String(item.id) === datasetId);
+        if (!dataset || !dataset.data) return;
+        const data = dataset.data;
+        const national = data.sheets && data.sheets.Indonesia;
+        const physical = national && national.physical;
+        const monetary = national && national.monetary;
+
+        (Array.isArray(data.years) ? data.years : []).forEach((rawYear) => {
+          const year = String(rawYear);
+          const totals = yearlyTotals.get(year) || {
+            year,
+            datasetCount: 0,
+            physicalStock: 0,
+            physicalChange: 0,
+            monetaryStock: 0,
+          };
+          totals.datasetCount += 1;
+          const addIfPresent = (target, values) => {
+            const value = values && values[year];
+            if (value === null || value === undefined || value === "") return;
+            const numeric = Number(value);
+            if (Number.isFinite(numeric)) totals[target] += numeric;
+          };
+          addIfPresent("physicalStock", physical && physical.persediaanAkhir);
+          addIfPresent("physicalChange", physical && physical.perubahanNeto);
+          addIfPresent("monetaryStock", monetary && monetary.persediaanAkhir);
+          yearlyTotals.set(year, totals);
+        });
+      });
+
+      res.json({
+        tasks,
+        datasetCount: tasksByDataset.size,
+        unavailableTaskCount: tasks.filter((task) => !task.dataset_available).length,
+        years: [...yearlyTotals.values()].sort((a, b) => Number(a.year) - Number(b.year)),
+      });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  const parseTimberValues = (raw) => {
+    let values = raw;
+    if (typeof values === "string") {
+      try {
+        values = JSON.parse(values);
+      } catch {
+        values = {};
+      }
+    }
+    const result = {};
+    TIMBER_INPUT_FIELDS.forEach((field) => {
+      const numeric = Number(values && values[field]);
+      result[field] = Number.isFinite(numeric) ? numeric : 0;
+    });
+    return result;
+  };
+
+  router.get("/timber/hasil", async (_req, res) => {
+    try {
+      const [rows] = await pool.query(
+        `SELECT sheet, tahun, nilai, updated_by, updated_at
+         FROM hasil_pengolahan_timber
+         ORDER BY FIELD(sheet, ?, ?, ?, ?, ?, ?, ?), tahun`,
+        TIMBER_SHEETS
+      );
+      res.json({
+        sheets: TIMBER_SHEETS,
+        rows: rows.map((row) => ({
+          sheet: row.sheet,
+          year: Number(row.tahun),
+          values: parseTimberValues(row.nilai),
+          updatedBy: row.updated_by,
+          updatedAt: row.updated_at,
+        })),
+      });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.put("/timber/hasil/:sheet/:year", requireRole("user_entry", "admin"), async (req, res) => {
+    try {
+      const sheet = String(req.params.sheet || "");
+      if (!TIMBER_SHEETS.includes(sheet)) {
+        const err = new Error("Sheet Timber tidak dikenali.");
+        err.status = 400;
+        throw err;
+      }
+      const year = Number(req.params.year);
+      if (!Number.isInteger(year) || year < 1900 || year > 2100) {
+        const err = new Error("Tahun harus berupa bilangan bulat antara 1900 dan 2100.");
+        err.status = 400;
+        throw err;
+      }
+      const raw = req.body && req.body.values;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        const err = new Error("Nilai hasil pengolahan Timber harus berupa objek.");
+        err.status = 400;
+        throw err;
+      }
+      const values = {};
+      TIMBER_INPUT_FIELDS.forEach((field) => {
+        if (raw[field] === undefined) {
+          values[field] = 0;
+          return;
+        }
+        const numeric = Number(raw[field]);
+        if (!Number.isFinite(numeric)) {
+          const err = new Error(`Nilai ${field} harus berupa angka.`);
+          err.status = 400;
+          throw err;
+        }
+        values[field] = numeric;
+      });
+      if (values.bondRate < 0 || values.gos < 0) {
+        const err = new Error("Discount rate dan GOS per unit tidak boleh negatif.");
+        err.status = 400;
+        throw err;
+      }
+
+      await pool.query(
+        `INSERT INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), updated_by = VALUES(updated_by)`,
+        [sheet, year, JSON.stringify(values), req.user.id]
+      );
+      await logActivity(
+        req,
+        "update",
+        `Menyimpan hasil pengolahan Timber sheet ${sheet} tahun ${year}`,
+        `${sheet}:${year}`
+      );
+      const [[saved]] = await pool.query(
+        "SELECT updated_at FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ?",
+        [sheet, year]
+      );
+      res.json({ sheet, year, values, updatedAt: saved ? saved.updated_at : null });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.delete("/timber/hasil/:sheet/:year", requireRole("user_entry", "admin"), async (req, res) => {
+    try {
+      const sheet = String(req.params.sheet || "");
+      if (!TIMBER_SHEETS.includes(sheet)) {
+        const err = new Error("Sheet Timber tidak dikenali.");
+        err.status = 400;
+        throw err;
+      }
+      const year = Number(req.params.year);
+      if (!Number.isInteger(year)) {
+        const err = new Error("Tahun tidak valid.");
+        err.status = 400;
+        throw err;
+      }
+      const [result] = await pool.query(
+        "DELETE FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ?",
+        [sheet, year]
+      );
+      if (!result.affectedRows) {
+        const err = new Error("Data hasil pengolahan Timber tidak ditemukan.");
+        err.status = 404;
+        throw err;
+      }
+      await logActivity(
+        req,
+        "delete",
+        `Menghapus hasil pengolahan Timber sheet ${sheet} tahun ${year}`,
+        `${sheet}:${year}`
+      );
+      res.json({ ok: true, sheet, year });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/tasks", requireRole("admin"), async (req, res) => {
+    try {
+      const assigneeId = Number(req.body && req.body.assigneeId);
+      const datasetId = String((req.body && req.body.datasetId) || "").trim();
+      const title = String((req.body && req.body.title) || "").trim();
+      const description = String((req.body && req.body.description) || "").trim();
+      if (!Number.isInteger(assigneeId) || assigneeId <= 0) {
+        return res.status(400).json({ error: "Pilih pengguna User Entry yang akan menerima tugas." });
+      }
+      if (!datasetId || datasetId.length > 64) {
+        return res.status(400).json({ error: "Pilih dataset Neraca yang akan dikerjakan." });
+      }
+      if (title.length < 3 || title.length > 180) {
+        return res.status(400).json({ error: "Judul tugas harus berisi 3 sampai 180 karakter." });
+      }
+      if (!description || description.length > 5000) {
+        return res.status(400).json({ error: "Deskripsi wajib diisi dan maksimal 5.000 karakter." });
+      }
+      const deadlineAt = parseDeadline(req.body && req.body.deadlineAt);
+      const [[assignee]] = await pool.query(
+        "SELECT id, nama, role FROM users WHERE id = ?",
+        [assigneeId]
+      );
+      if (!assignee || assignee.role !== "user_entry") {
+        return res.status(400).json({ error: "Penerima tugas harus memiliki role User Entry." });
+      }
+      const dataset = getDataset(datasetId);
+      const [result] = await pool.query(
+        `INSERT INTO neraca_tasks
+          (assignee_id, assignee_name, created_by, dataset_id, dataset_name,
+           title, description, deadline_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [assignee.id, assignee.nama, req.user.id, dataset.id, dataset.name, title, description, deadlineAt]
+      );
+      await logActivity(req, "create", `Membuat tugas Neraca "${title}" untuk ${assignee.nama}`, result.insertId);
+      const task = await getTask(result.insertId);
+      const datasetIds = new Set(loadOrInit().datasets.map((item) => String(item.id)));
+      res.status(201).json(taskResponse(task, datasetIds));
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/tasks/:id/start", requireRole("user_entry"), async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID tugas tidak valid." });
+      const task = await getTask(id);
+      if (!task || Number(task.assignee_id) !== Number(req.user.id)) {
+        return res.status(404).json({ error: "Tugas tidak ditemukan." });
+      }
+      if (!["not_started", "in_progress", "revision_requested"].includes(task.status)) {
+        return res.status(409).json({ error: "Tugas ini tidak dapat dimulai atau dilanjutkan." });
+      }
+      getDataset(task.dataset_id);
+      await pool.query(
+        `UPDATE neraca_tasks
+         SET status = 'in_progress', started_at = COALESCE(started_at, NOW())
+         WHERE id = ? AND assignee_id = ?`,
+        [id, req.user.id]
+      );
+      if (task.status !== "in_progress") {
+        await logActivity(req, "update", `Memulai tugas Neraca "${task.title}"`, id);
+      }
+      const updated = await getTask(id);
+      const datasetIds = new Set(loadOrInit().datasets.map((item) => String(item.id)));
+      res.json(taskResponse(updated, datasetIds));
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/tasks/:id/submit", requireRole("user_entry"), async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID tugas tidak valid." });
+      const [result] = await pool.query(
+        `UPDATE neraca_tasks
+         SET status = 'submitted', submitted_at = NOW()
+         WHERE id = ? AND assignee_id = ? AND status = 'in_progress'`,
+        [id, req.user.id]
+      );
+      if (!result.affectedRows) {
+        const task = await getTask(id);
+        if (!task || Number(task.assignee_id) !== Number(req.user.id)) {
+          return res.status(404).json({ error: "Tugas tidak ditemukan." });
+        }
+        return res.status(409).json({ error: "Tugas harus berstatus Sedang dikerjakan sebelum dikirim." });
+      }
+      await logActivity(req, "update", "Mengirim tugas Neraca untuk verifikasi admin", id);
+      const updated = await getTask(id);
+      const datasetIds = new Set(loadOrInit().datasets.map((item) => String(item.id)));
+      res.json(taskResponse(updated, datasetIds));
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/tasks/:id/review", requireRole("admin"), async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const status = String((req.body && req.body.status) || "");
+      const reviewNote = String((req.body && req.body.reviewNote) || "").trim();
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID tugas tidak valid." });
+      if (!["completed", "revision_requested"].includes(status)) {
+        return res.status(400).json({ error: "Pilih hasil verifikasi yang valid." });
+      }
+      if (status === "revision_requested" && !reviewNote) {
+        return res.status(400).json({ error: "Catatan revisi wajib diisi." });
+      }
+      if (reviewNote.length > 5000) {
+        return res.status(400).json({ error: "Catatan verifikasi maksimal 5.000 karakter." });
+      }
+      const [result] = await pool.query(
+        `UPDATE neraca_tasks
+         SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = NOW(),
+             completed_at = IF(? = 'completed', NOW(), NULL)
+         WHERE id = ? AND status = 'submitted'`,
+        [status, reviewNote || null, req.user.id, status, id]
+      );
+      if (!result.affectedRows) {
+        const task = await getTask(id);
+        if (!task) return res.status(404).json({ error: "Tugas tidak ditemukan." });
+        return res.status(409).json({ error: "Tugas ini belum dikirim atau sudah diverifikasi." });
+      }
+      const updated = await getTask(id);
+      await logActivity(
+        req,
+        "update",
+        status === "completed" ? `Menyetujui tugas Neraca "${updated.title}"` : `Meminta revisi tugas Neraca "${updated.title}"`,
+        id
+      );
+      const datasetIds = new Set(loadOrInit().datasets.map((item) => String(item.id)));
+      res.json(taskResponse(updated, datasetIds));
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/cell", requireRole("user_entry", "admin"), async (req, res) => {
+    const { updates, datasetId, taskId, sheet, section, row, year, value } = req.body || {};
+    if (Array.isArray(updates) && updates.length > 0) {
+      try {
+        const updatesByDataset = new Map();
+        for (const update of updates) {
+          const targetId = update.datasetId || datasetId || activeDataset().id;
+          await ensureTaskWriteAccess(req, update.taskId || taskId, targetId);
+          if (!updatesByDataset.has(targetId)) updatesByDataset.set(targetId, []);
+          updatesByDataset.get(targetId).push(update);
+        }
+
+        const oldCells = [];
+        const newCells = [];
+        updatesByDataset.forEach((datasetUpdates, targetId) => {
+          const ds = getDataset(targetId);
+          const data = ds.data;
+          datasetUpdates.forEach((u) => {
+            const sh = data.sheets[u.sheet];
+            if (!sh) return;
+            const numVal = parseFloat(u.value);
+            const cleanVal = isNaN(numVal) ? 0 : numVal;
+            const cell = {
+              datasetId: targetId,
+              sheet: u.sheet,
+              section: u.section,
+              row: u.row,
+              year: String(u.year),
+            };
+            oldCells.push({ ...cell, value: getNeracaCellValue(cell) });
+            newCells.push({ ...cell, value: cleanVal });
+            if (u.section === "data_penunjang") {
+              const rec = (sh.records || []).find((r) => r.id === u.row);
+              if (rec) rec.values[u.year] = cleanVal;
+            } else {
+              if (!sh[u.section]) sh[u.section] = {};
+              if (!sh[u.section][u.row]) sh[u.section][u.row] = {};
+              sh[u.section][u.row][u.year] = cleanVal;
+            }
+          });
+          recalculateAll(data);
+          ds.updatedAt = new Date().toISOString();
+        });
+        await save();
+        notifyChange("cell");
+        await logAudit({
+          userId: req.user.id,
+          action: "edit",
+          module: "neraca",
+          description: `Mengubah ${updates.length} nilai pada Input & Pengolahan Neraca Hutan`,
+          oldData: { cells: oldCells },
+          newData: { cells: newCells },
+          req,
+        });
+        return res.json({
+          message: "Seluruh data berhasil diperbarui dan formulasi dihitung ulang!",
+          ...neracaResponse(updates[0].datasetId || datasetId || null),
+        });
+      } catch (err) {
+        return res.status(err.status || 500).json({ error: err.message });
+      }
+    }
+    if (!sheet || !section || !row || !year) {
+      return res.status(400).json({ error: "Parameter sheet, section, row, dan year wajib diisi!" });
+    }
+    try {
+      const cell = {
+        datasetId: datasetId || activeDataset().id,
+        sheet,
+        section,
+        row,
+        year: String(year),
+      };
+      await ensureTaskWriteAccess(req, taskId, cell.datasetId);
+      const oldValue = getNeracaCellValue(cell);
+      await updateCell({ datasetId, sheet, section, row, year, value });
+      notifyChange("cell");
+      await logAudit({
+        userId: req.user.id,
+        action: "edit",
+        module: "neraca",
+        description: `Mengubah nilai pada Input & Pengolahan Neraca Hutan (${sheet})`,
+        oldData: { cells: [{ ...cell, value: oldValue }] },
+        newData: { cells: [{ ...cell, value: getNeracaCellValue(cell) }] },
+        req,
+      });
+      res.json({ message: "Sel berhasil diperbarui dan formulasi dihitung ulang!", ...neracaResponse(cell.datasetId) });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/tahun", requireRole("admin"), async (req, res) => {
+    try {
+      const data = await addYear(req.body ? req.body.year : undefined);
+      notifyChange("year");
+      await logActivity(req, "update", `Menambahkan tahun ${data.years[data.years.length - 1]} pada Input & Pengolahan Neraca Hutan`);
       res.json({
         message: `Tahun ${data.years[data.years.length - 1]} berhasil ditambahkan ke seluruh tabel!`,
         ...neracaResponse(),
@@ -1406,8 +2061,10 @@ function createNeracaRouter() {
     }
   });
 
-  router.post("/reset", (_req, res) => {
-    resetData();
+  router.post("/reset", requireRole("admin"), async (req, res) => {
+    await resetData();
+    notifyChange("reset");
+    await logActivity(req, "clean", "Mengembalikan angka dataset aktif Neraca Hutan ke baseline BPS");
     res.json({
       message: "Angka dataset aktif dikembalikan ke baseline acuan BPS!",
       ...neracaResponse(),
@@ -1420,27 +2077,44 @@ function createNeracaRouter() {
     res.json({ activeDatasetId: s.activeDatasetId, datasets: datasetList() });
   });
 
-  router.post("/datasets/select", (req, res) => {
+  router.post("/datasets/select", requireRole("user_entry", "admin"), async (req, res) => {
     try {
-      selectDataset((req.body || {}).id);
+      await selectDataset((req.body || {}).id);
+      notifyChange("dataset-selected");
+      await logActivity(req, "update", "Mengganti dataset aktif Input & Pengolahan Neraca Hutan");
       res.json({ message: "Dataset aktif diganti.", ...neracaResponse() });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
     }
   });
 
-  router.post("/datasets/rename", (req, res) => {
+  router.post("/datasets/rename", requireRole("admin"), async (req, res) => {
     try {
-      renameDataset((req.body || {}).id, (req.body || {}).name);
+      await renameDataset((req.body || {}).id, (req.body || {}).name);
+      notifyChange("dataset-renamed");
+      await logActivity(req, "update", "Mengubah nama dataset Input & Pengolahan Neraca Hutan");
       res.json({ message: "Nama dataset diperbarui.", ...neracaResponse() });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
     }
   });
 
-  router.delete("/datasets/:id", (req, res) => {
+  router.delete("/datasets/:id", requireRole("admin"), async (req, res) => {
     try {
-      deleteDataset(req.params.id);
+      const [[activeTask]] = await pool.query(
+        `SELECT id FROM neraca_tasks
+         WHERE dataset_id = ? AND status <> 'completed'
+         LIMIT 1`,
+        [req.params.id]
+      );
+      if (activeTask) {
+        return res.status(409).json({
+          error: "Dataset tidak dapat dihapus karena masih memiliki tugas yang belum selesai atau menunggu verifikasi.",
+        });
+      }
+      await deleteDataset(req.params.id);
+      notifyChange("dataset-deleted");
+      await logActivity(req, "delete", "Menghapus dataset Input & Pengolahan Neraca Hutan");
       res.json({ message: "Dataset dihapus.", ...neracaResponse() });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
@@ -1476,7 +2150,7 @@ function createNeracaRouter() {
     }
   });
 
-  router.post("/import", async (req, res) => {
+  router.post("/import", requireRole("admin"), async (req, res) => {
     try {
       const { base64, filename, includeHidden } = req.body || {};
       if (!base64) return res.status(400).json({ error: "File Excel tidak ditemukan!" });
@@ -1485,6 +2159,8 @@ function createNeracaRouter() {
         includeHidden: includeHidden !== false,
         sourceBase64: base64,
       });
+      notifyChange("dataset-imported");
+      await logActivity(req, "import", `Mengimpor dataset "${filename || "file.xlsx"}" ke Input & Pengolahan Neraca Hutan`);
       res.json({
         message:
           `Dataset baru dibuat dari "${filename || "file.xlsx"}" (${stats.cells} sel, ${stats.sheets} sheet` +
@@ -1497,10 +2173,12 @@ function createNeracaRouter() {
   });
 
   // Re-parse dataset aktif dari file Excel asli dengan mode includeHidden baru.
-  router.post("/reimport-hidden", async (req, res) => {
+  router.post("/reimport-hidden", requireRole("admin"), async (req, res) => {
     try {
       const includeHidden = (req.body || {}).includeHidden !== false;
       const { stats } = await reimportActiveDataset(includeHidden);
+      notifyChange("dataset-reimported");
+      await logActivity(req, "update", "Memperbarui dataset Neraca Hutan dari file Excel sumber");
       res.json({
         message:
           `Dataset diperbarui: ${stats.cells} sel` +
@@ -1517,14 +2195,15 @@ function createNeracaRouter() {
 
 module.exports = {
   createNeracaRouter,
+  initNeracaState,
   recalculateAll,
   getInitialSpreadsheetData,
   buildTemplateWorkbook,
   createDatasetFromImport,
+  readNeracaCellValues,
+  applyNeracaCellValues,
   classifyOriginalRow,
   classifyColumnLabel,
   matchPenunjangRecord,
   detectWideUnitRent,
 };
-
-

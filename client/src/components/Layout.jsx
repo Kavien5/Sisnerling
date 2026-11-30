@@ -19,12 +19,14 @@ import {
   IconHistory,
   IconFileSpreadsheet,
   IconAlert,
+  IconMessage,
 } from "./Icons.jsx";
 import Modal from "./Modal.jsx";
 import Logo from "./Logo.jsx";
+import TimberLogo from "./TimberLogo.jsx";
 import ProfileModal from "./ProfileModal.jsx";
 import { useToast } from "./Toast.jsx";
-import { roleLabel, isSuperAdmin } from "../auth.js";
+import { roleLabel, isAdmin } from "../auth.js";
 
 const NERACA_ICONS = {
   hutan: ({ size = 20 }) => (
@@ -569,8 +571,8 @@ function fmtTanggalSidebar(value) {
 
 const ROLE_CHIP = {
   user: { background: "#eef2ff", color: "#4338ca" },
-  admin: { background: "#ecfdf5", color: "#047857" },
-  super_admin: { background: "#fef3c7", color: "#b45309" },
+  user_entry: { background: "#ecfdf5", color: "#047857" },
+  admin: { background: "#fef3c7", color: "#b45309" },
 };
 
 function RoleChip({ role, style }) {
@@ -597,8 +599,11 @@ function RoleChip({ role, style }) {
 
 export default function Layout({ page, setPage, children, importedFiles, user, onLogout, onUserUpdated, onAccountDeleted, maintenance }) {
   const toast = useToast();
+  const toastRef = React.useRef(toast);
+  toastRef.current = toast;
   const [open, setOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
+  const [unreadChatCount, setUnreadChatCount] = React.useState(0);
   const [kategori, setKategori] = React.useState([]);
   const [addModal, setAddModal] = React.useState(null);
   const [addForm, setAddForm] = React.useState({ nama_kategori: "", deskripsi: "" });
@@ -615,6 +620,110 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
   const [editKategoriModal, setEditKategoriModal] = React.useState(null);
   const [editKategoriForm, setEditKategoriForm] = React.useState({ nama_kategori: "", deskripsi: "" });
   const [editKategoriSaving, setEditKategoriSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!user?.id) return undefined;
+
+    const storageKey = `sisnerling_chat_notifications_${user.id}`;
+    let active = true;
+    let initialized = false;
+    let lastMessageId = 0;
+    let unreadCount = 0;
+    let requestPending = false;
+    let requestFailureNotified = false;
+    let storageFailureNotified = false;
+
+    const saveStatus = () => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({ lastMessageId, unreadCount }));
+      } catch {
+        if (!storageFailureNotified) {
+          storageFailureNotified = true;
+          toastRef.current("Status notifikasi chat tidak dapat disimpan di perangkat ini.", "error");
+        }
+      }
+    };
+
+    const loadMessages = async () => {
+      if (requestPending) return;
+      requestPending = true;
+      try {
+        const response = await api.chatMessages();
+        if (!active) return;
+
+        const messages = response.messages || [];
+        const latestMessageId = messages.reduce(
+          (latest, message) => Math.max(latest, Number(message.id) || 0),
+          0
+        );
+
+        if (!initialized) {
+          initialized = true;
+          try {
+            const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+            if (saved && Number.isFinite(Number(saved.lastMessageId))) {
+              lastMessageId = Number(saved.lastMessageId);
+              unreadCount = Math.max(0, Number(saved.unreadCount) || 0);
+            } else {
+              const accountCreatedAt = new Date(user.created_at).getTime();
+              lastMessageId = Number.isFinite(accountCreatedAt)
+                ? messages.reduce((latest, message) => {
+                    const messageCreatedAt = new Date(message.created_at).getTime();
+                    return Number.isFinite(messageCreatedAt) && messageCreatedAt < accountCreatedAt
+                      ? Math.max(latest, Number(message.id) || 0)
+                      : latest;
+                  }, 0)
+                : 0;
+            }
+          } catch {
+            lastMessageId = 0;
+            unreadCount = 0;
+          }
+        }
+
+        const newMessages = messages
+          .filter((message) => Number(message.id) > lastMessageId)
+          .sort((a, b) => Number(a.id) - Number(b.id));
+
+        if (page === "chat") {
+          unreadCount = 0;
+          lastMessageId = Math.max(lastMessageId, latestMessageId);
+        } else if (newMessages.length) {
+          const incomingMessages = newMessages.filter(
+            (message) => Number(message.sender_id) !== Number(user.id)
+          );
+          unreadCount += incomingMessages.length;
+          lastMessageId = Math.max(lastMessageId, latestMessageId);
+          const latestIncoming = incomingMessages[incomingMessages.length - 1];
+          if (latestIncoming) {
+            const preview = String(latestIncoming.message || "").replace(/\s+/g, " ").trim();
+            toastRef.current(
+              `Pesan baru dari ${latestIncoming.sender_name}: ${preview.slice(0, 80)}${preview.length > 80 ? "..." : ""}`,
+              "success"
+            );
+          }
+        }
+
+        setUnreadChatCount(unreadCount);
+        saveStatus();
+        requestFailureNotified = false;
+      } catch (err) {
+        if (active && !requestFailureNotified) {
+          requestFailureNotified = true;
+          toastRef.current(`Notifikasi chat gagal diperbarui: ${err.message}`, "error");
+        }
+      } finally {
+        requestPending = false;
+      }
+    };
+
+    loadMessages();
+    const timer = window.setInterval(loadMessages, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [page, user?.id]);
 
   const fetchSubKategori = React.useCallback((katList) => {
     katList.forEach((k) => {
@@ -754,7 +863,8 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
     }
   };
 
-  const isActive = (key) => page === key || page.startsWith(`${key}:`);
+  const isActive = (key) =>
+    page === key || page.startsWith(`${key}:`) || (key === "neraca-input" && page === "neraca-hasil");
 
   const topTitle = React.useMemo(() => {
     if (page === "dashboard") return "Dashboard";
@@ -764,6 +874,8 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
     if (page === "spreadsheet") return "Spreadsheet";
     if (page === "statistik") return "Spreadsheet Statistik";
     if (page === "neraca-input") return "Input & Pengolahan Neraca";
+    if (page === "neraca-hasil" || page === "admin-hasil-neraca") return "Hasil Pengolahan Neraca";
+    if (page === "chat") return "Grup Chat";
     if (page === "files") return "File & Import";
     if (page === "panduan") return "Panduan Penggunaan";
     if (page === "audit-log") return "Audit Log";
@@ -909,19 +1021,25 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
     </div>
   );
 
-  const renderLeaf = ({ key, label, icon: Icon }) => (
+  const renderLeaf = ({ key, label, icon: Icon, badge = 0 }) => (
     <button
       key={key}
-      className={`nav-item${page === key ? " active" : ""}`}
+      className={`nav-item${isActive(key) ? " active" : ""}`}
       onClick={() => go(key)}
+      aria-label={badge ? `${label}, ${badge} pesan belum dibaca` : label}
     >
       <span className="icon"><Icon /></span>
       {label}
+      {badge > 0 && (
+        <span className="nav-item-badge" aria-hidden="true">
+          {badge > 99 ? "99+" : badge}
+        </span>
+      )}
     </button>
   );
 
   return (
-    <div className="layout">
+    <div className={`layout${page === "chat" ? " layout-chat" : ""}`}>
       <aside className={`sidebar${open ? " open" : ""}`}>
         <div className="sidebar-brand" onClick={() => setPage("dashboard")} style={{ cursor: "pointer" }}>
           <div className="brand-logo">
@@ -936,12 +1054,27 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
           {renderLeaf({ key: "dashboard", label: "Dashboard", icon: IconDashboard })}
           {renderLeaf({ key: "spreadsheet", label: "Spreadsheet", icon: IconFileSpreadsheet })}
           {renderLeaf({ key: "statistik", label: "Spreadsheet Statistik", icon: IconFileSpreadsheet })}
-          {renderLeaf({ key: "neraca-input", label: "Input & Pengolahan Neraca", icon: IconGrid })}
+          <div className="nav-neraca-wrap">
+            {renderLeaf({ key: "neraca-input", label: "Input & Pengolahan Neraca", icon: IconGrid })}
+            <div className="nav-sub nav-neraca-sub">
+              <button
+                type="button"
+                className={`nav-sub-item${page === "neraca-hasil" ? " active" : ""}`}
+                onClick={() => go("neraca-hasil")}
+                title="Hasil Pengolahan Neraca - LK Timber"
+                aria-label="Hasil Pengolahan Neraca - LK Timber"
+              >
+                <span className="icon"><TimberLogo size={16} /></span>
+                LK Timber
+              </button>
+            </div>
+          </div>
+          {renderLeaf({ key: "chat", label: "Grup Chat", icon: IconMessage, badge: unreadChatCount })}
           {renderLeaf({ key: "files", label: "File & Import", icon: IconDatabase })}
           {renderLeaf({ key: "laporan", label: "Laporan", icon: IconFileText })}
           {renderLeaf({ key: "panduan", label: "Panduan", icon: IconBox })}
-          {isSuperAdmin(user) && renderLeaf({ key: "audit-log", label: "Audit Log", icon: IconHistory })}
-          {isSuperAdmin(user) && (
+          {renderLeaf({ key: "audit-log", label: "Audit Log", icon: IconHistory })}
+          {isAdmin(user) && (
             <>
               <div className="nav-section-label">Pengelolaan</div>
               {renderLeaf({ key: "admin-users", label: "User & Admin", icon: IconDatabase })}
@@ -973,17 +1106,12 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
       </aside>
 
       <div className="main-area">
-        {maintenance?.active && isSuperAdmin(user) && (
+        {maintenance?.active && isAdmin(user) && (
           <div className="maint-top-banner" role="alert">
             <span className="maint-top-dot" />
             <div className="maint-top-text">
               <strong>Maintenance AKTIF{maintenance?.title ? `: ${maintenance.title}` : ""}</strong>
-              <span>
-                User &amp; Admin sedang diblokir.
-                {maintenance?.end_at
-                  ? ` Perkiraan selesai: ${new Date(maintenance.end_at).toLocaleString("id-ID")}.`
-                  : " Belum ada jadwal selesai."}
-              </span>
+              <span>User &amp; User Entry sedang diblokir sampai maintenance dinonaktifkan.</span>
             </div>
             <button className="btn btn-sm maint-top-btn" onClick={() => setPage("admin-maintenance")}>
               Kelola Maintenance

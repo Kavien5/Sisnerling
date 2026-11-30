@@ -7,6 +7,8 @@ import ExcelResult from "./pages/ExcelResult.jsx";
 import ExcelEditor from "./pages/ExcelEditor.jsx";
 import StatisticalSpreadsheet from "./pages/StatisticalSpreadsheet.jsx";
 import InputPengolahanNeraca from "./pages/InputPengolahanNeraca.jsx";
+import HasilPengolahanNeraca from "./pages/HasilPengolahanNeraca.jsx";
+import ChatPage from "./pages/ChatPage.jsx";
 import FilesPage from "./pages/FilesPage.jsx";
 import Panduan from "./pages/Panduan.jsx";
 import AuditLogs from "./pages/AuditLogs.jsx";
@@ -15,7 +17,7 @@ import Register from "./pages/Register.jsx";
 import { AdminUsers, AdminTables, AdminMaintenance, AdminBackup, AdminSettings, MaintenancePage, AdminMaintenanceBlockedPage } from "./pages/AdminPages.jsx";
 import { loadFiles, saveFile, removeFile, generateId, clearAllFiles, hydrateFiles, enrichSheetNames } from "./excelStorage.js";
 import { api } from "./api.js";
-import { getToken, getUser, setAuth, clearAuth, updateStoredUser, isSuperAdmin, hasMaintenanceBypass, canEditData } from "./auth.js";
+import { getToken, getUser, setAuth, clearAuth, updateStoredUser, isAdmin, hasMaintenanceBypass, canEditData } from "./auth.js";
 
 export default function App() {
   const [page, setPage] = React.useState("spreadsheet");
@@ -49,13 +51,13 @@ export default function App() {
   // Pertahanan ekstra: halaman terbatas untuk role (hanya dieksekusi saat sudah login).
   React.useEffect(() => {
     if (user) {
-      if (!isSuperAdmin(user) && (page.startsWith("admin-") || page === "audit-log")) {
+      if (!isAdmin(user) && page.startsWith("admin-")) {
         setPage("dashboard");
       }
     }
   }, [page, user]);
 
-  // Apakah maintenance sedang aktif untuk pengguna ini (semua kecuali Super Admin).
+  // Apakah maintenance sedang aktif untuk pengguna ini (semua kecuali Admin).
   const maintenanceBlocking = !!(maintenance && maintenance.active && !hasMaintenanceBypass(user));
 
   // Validasi ulang sesi yang tersimpan pada saat aplikasi dibuka.
@@ -213,7 +215,7 @@ export default function App() {
     if (nextPage === "statistik") {
       setActiveFileId(null);
     }
-    setPage(nextPage);
+    setPage(nextPage === "admin-hasil-neraca" ? "neraca-hasil" : nextPage);
   };
 
   const activeFile = importedFiles.find((f) => f.id === activeFileId) || null;
@@ -241,13 +243,13 @@ export default function App() {
     );
   }
 
-  // Saat maintenance aktif: User & Admin lihat halaman blokir baru per-role.
-  // Super Admin tidak diblokir (lihat banner di halaman utama via Layout).
+  // Saat maintenance aktif: User & User Entry melihat halaman blokir.
+  // Admin tidak diblokir (lihat banner di halaman utama via Layout).
   if (maintenanceBlocking) {
-    const isAdmin = user?.role === "admin";
+    const isUserEntry = user?.role === "user_entry";
     return (
       <ToastProvider>
-        {isAdmin ? (
+        {isUserEntry ? (
           <AdminMaintenanceBlockedPage maintenance={maintenance} user={user} onLogout={handleLogout} />
         ) : (
           <MaintenancePage maintenance={maintenance} user={user} onLogout={handleLogout} />
@@ -270,25 +272,17 @@ export default function App() {
       >
         {page === "dashboard" && <Dashboard user={user} onNavigate={handleNavigate} />}
         {page === "spreadsheet" && (
-          activeFileId ? (
-            <ExcelEditor
-              importedFiles={importedFiles}
-              onFilesChanged={() => setImportedFiles(loadFiles())}
-              readOnly={!canEditData(user)}
-              openFileId={activeFileId}
-            />
-          ) : (
-            <div className="empty-state">
-              <h2 style={{ marginBottom: 8 }}>Belum ada file dibuka</h2>
-              <p>Pilih file dari menu <strong>File &amp; Import</strong> untuk mulai mengedit di sini.</p>
-              <button className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => setPage("files")}>
-                Buka File &amp; Import
-              </button>
-            </div>
-          )
+          <ExcelEditor
+            importedFiles={importedFiles}
+            onFilesChanged={() => setImportedFiles(loadFiles())}
+            readOnly={!canEditData(user)}
+            openFileId={activeFileId}
+          />
         )}
         {page === "statistik" && <StatisticalSpreadsheet user={user} />}
         {page === "neraca-input" && <InputPengolahanNeraca />}
+        {page === "neraca-hasil" && <HasilPengolahanNeraca user={user} />}
+        {page === "chat" && <ChatPage />}
         {page === "files" && (
           <FilesPage
             files={importedFiles}
@@ -296,13 +290,14 @@ export default function App() {
             onRemove={handleRemoveFile}
             onRename={handleRenameFile}
             onImport={handleImport}
-            canImport={isSuperAdmin(user)}
-            canPublish={isSuperAdmin(user)}
+            canImport={isAdmin(user)}
+            canPublish={isAdmin(user)}
+            canManage={isAdmin(user)}
           />
         )}
         {page === "laporan" && <Laporan />}
         {page === "panduan" && <Panduan user={user} />}
-        {isSuperAdmin(user) && page === "audit-log" && <AuditLogs user={user} />}
+        {page === "audit-log" && <AuditLogs user={user} />}
         {page === "import-result" && activeFile && (
           <ExcelResult
             importedData={activeFile}
@@ -313,11 +308,11 @@ export default function App() {
             onImportMore={() => setPage("files")}
           />
         )}
-        {isSuperAdmin(user) && page === "admin-users" && <AdminUsers user={user} />}
-        {isSuperAdmin(user) && page === "admin-tables" && <AdminTables />}
-        {isSuperAdmin(user) && page === "admin-maintenance" && <AdminMaintenance />}
-        {isSuperAdmin(user) && page === "admin-backup" && <AdminBackup />}
-        {isSuperAdmin(user) && page === "admin-settings" && <AdminSettings />}
+        {isAdmin(user) && page === "admin-users" && <AdminUsers user={user} />}
+        {isAdmin(user) && page === "admin-tables" && <AdminTables />}
+        {isAdmin(user) && page === "admin-maintenance" && <AdminMaintenance />}
+        {isAdmin(user) && page === "admin-backup" && <AdminBackup />}
+        {isAdmin(user) && page === "admin-settings" && <AdminSettings />}
       </Layout>
     </ToastProvider>
   );

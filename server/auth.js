@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const { pool } = require("./db");
 const { logAudit } = require("./auditLog");
 const { getSecuritySettings } = require("./securitySettings");
+const { normalizeNip, isValidNip, isNipDuplicateError } = require("./userValidation");
 
 const router = express.Router();
 
@@ -11,15 +12,14 @@ const publicUser = (u) => ({
   id: u.id,
   nama: u.nama,
   email: u.email,
+  nip: u.nip || null,
   role: u.role || "user",
   avatar: u.avatar || null,
   created_at: u.created_at || null,
 });
 
 // ---- RBAC ----
-const ROLES = ["user", "admin", "super_admin"];
-
-// Middleware proteksi berbasis peran. Contoh: requireRole("admin", "super_admin")
+// Middleware proteksi berbasis peran. Contoh: requireRole("user_entry", "admin")
 function requireRole(...roles) {
   return (req, res, next) => {
     const r = req.user ? req.user.role : null;
@@ -37,25 +37,20 @@ async function isMaintenanceActive() {
     if (!row || !row.svalue) return null;
     const cfg = typeof row.svalue === "string" ? JSON.parse(row.svalue) : row.svalue;
     if (!cfg || !cfg.active) return null;
-    const now = Date.now();
-    if (cfg.start_at && new Date(cfg.start_at).getTime() > now) return null;
-    if (cfg.end_at && new Date(cfg.end_at).getTime() < now) return null;
     return {
       active: true,
       title: cfg.title || "Maintenance",
       message: cfg.message || "",
-      start_at: cfg.start_at || null,
-      end_at: cfg.end_at || null,
     };
   } catch {
     return null;
   }
 }
 
-// Middleware maintenance: user biasa & admin diblokir API; super_admin tetap jalan.
+// Maintenance hanya memblokir user dan user entry; admin tetap memiliki akses penuh.
 async function maintenanceGuard(req, res, next) {
   try {
-    if (req.user && req.user.role === "super_admin") return next();
+    if (req.user && req.user.role === "admin") return next();
     const maint = await isMaintenanceActive();
     if (maint) {
       return res.status(503).json({ error: "Sedang maintenance", maintenance: maint });
@@ -77,7 +72,7 @@ function hashToken(token) {
 
 async function createSession(userId) {
   // Buang sesi lama user yang sudah kedaluwarsa, lalu buat token baru.
-  // Durasi berlaku mengikuti pengaturan Super Admin (Keamanan & Sesi).
+  // Durasi berlaku mengikuti pengaturan Admin (Keamanan & Sesi).
   await pool.query("DELETE FROM sessions WHERE expires_at < NOW()");
   const { session_ttl_days } = await getSecuritySettings();
   const token = crypto.randomBytes(32).toString("hex");
@@ -94,12 +89,14 @@ router.post("/register", async (req, res, next) => {
   try {
     const nama = String(req.body.nama || "").trim();
     const email = String(req.body.email || "").trim().toLowerCase();
+    const nip = normalizeNip(req.body.nip);
     const password = String(req.body.password || "");
     const konfirmasi = String(req.body.konfirmasiPassword || "");
 
     if (!nama) return res.status(400).json({ error: "Nama wajib diisi" });
     if (nama.length < 2) return res.status(400).json({ error: "Nama terlalu pendek (minimal 2 karakter)" });
     if (!validateEmail(email)) return res.status(400).json({ error: "Format email tidak valid" });
+    if (!isValidNip(nip)) return res.status(400).json({ error: "NIP wajib diisi dan harus terdiri dari 18 angka." });
     if (!password) return res.status(400).json({ error: "Password wajib diisi" });
     const { password_min_length } = await getSecuritySettings();
     if (password.length < password_min_length) {
@@ -107,7 +104,7 @@ router.post("/register", async (req, res, next) => {
     }
     if (password !== konfirmasi) return res.status(400).json({ error: "Konfirmasi password tidak cocok" });
 
-    // Jika Super Admin menonaktifkan registrasi terbuka, pendaftaran ditolak.
+    // Jika admin menonaktifkan registrasi terbuka, pendaftaran ditolak.
     // Catatan: kolom JSON ter-parse otomatis oleh mysql2 (boolean true/false).
     const [[regSetting]] = await pool.query("SELECT svalue FROM app_settings WHERE skey = 'allow_register'");
     let allowReg = true;
@@ -120,21 +117,23 @@ router.post("/register", async (req, res, next) => {
       }
     }
     if (!allowReg) {
-      return res.status(403).json({ error: "Pendaftaran terbuka dinonaktifkan. Hubungi Super Admin untuk membuat akun." });
+      return res.status(403).json({ error: "Pendaftaran terbuka dinonaktifkan. Hubungi admin untuk membuat akun." });
     }
 
     const [[existing]] = await pool.query("SELECT id FROM users WHERE email = ?", [email]);
     if (existing) return res.status(409).json({ error: "Email sudah terdaftar" });
+    const [[existingNip]] = await pool.query("SELECT id FROM users WHERE nip = ?", [nip]);
+    if (existingNip) return res.status(409).json({ error: "NIP sudah terdaftar." });
 
     const passwordHash = await bcrypt.hash(password, 10);
     const [result] = await pool.query(
-      "INSERT INTO users (nama, email, password_hash, password_plain) VALUES (?, ?, ?, ?)",
-      [nama, email, passwordHash, password]
+      "INSERT INTO users (nama, email, nip, password_hash, password_plain) VALUES (?, ?, ?, ?, ?)",
+      [nama, email, nip, passwordHash, password]
     );
     const userId = result.insertId;
 
     const [[newUser]] = await pool.query(
-      "SELECT id, nama, email, role, avatar, created_at FROM users WHERE id = ?",
+      "SELECT id, nama, email, nip, role, avatar, created_at FROM users WHERE id = ?",
       [userId]
     );
 
@@ -150,6 +149,7 @@ router.post("/register", async (req, res, next) => {
     });
     res.status(201).json({ message: "Registrasi berhasil", token, user: publicUser(newUser) });
   } catch (err) {
+    if (isNipDuplicateError(err)) return res.status(409).json({ error: "NIP sudah terdaftar." });
     next(err);
   }
 });
@@ -165,7 +165,7 @@ router.post("/login", async (req, res, next) => {
     }
 
     const [[user]] = await pool.query(
-      "SELECT id, nama, email, avatar, created_at, password_hash, role FROM users WHERE email = ?",
+      "SELECT id, nama, email, nip, avatar, created_at, password_hash, role FROM users WHERE email = ?",
       [email]
     );
     if (!user) return res.status(401).json({ error: "Email atau password salah" });
@@ -231,7 +231,7 @@ router.get("/me", async (req, res, next) => {
     if (!token) return res.status(401).json({ error: "Belum login" });
 
     const [[row]] = await pool.query(
-      `SELECT s.token, s.expires_at, u.id, u.nama, u.email, u.avatar, u.role, u.created_at
+      `SELECT s.token, s.expires_at, u.id, u.nama, u.email, u.nip, u.avatar, u.role, u.created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
@@ -258,7 +258,7 @@ async function authRequired(req, res, next) {
     if (!token) return res.status(401).json({ error: "Belum login" });
 
     const [[row]] = await pool.query(
-      `SELECT s.token, s.expires_at, u.id, u.nama, u.email, u.avatar, u.role, u.created_at
+      `SELECT s.token, s.expires_at, u.id, u.nama, u.email, u.nip, u.avatar, u.role, u.created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
@@ -316,7 +316,7 @@ router.put("/profile", authRequired, async (req, res, next) => {
     await pool.query(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params);
 
     const [[row]] = await pool.query(
-      "SELECT id, nama, email, role, avatar, created_at FROM users WHERE id = ?",
+      "SELECT id, nama, email, nip, role, avatar, created_at FROM users WHERE id = ?",
       [uid]
     );
     logAudit({
@@ -339,7 +339,13 @@ router.put("/profile", authRequired, async (req, res, next) => {
 router.delete("/account", authRequired, async (req, res, next) => {
   try {
     const uid = req.user.id;
-    const [[row]] = await pool.query("SELECT nama, email FROM users WHERE id = ?", [uid]);
+    const [[row]] = await pool.query("SELECT nama, email, role FROM users WHERE id = ?", [uid]);
+    if (row && row.role === "admin") {
+      const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
+      if (Number(n) <= 1) {
+        return res.status(400).json({ error: "Admin terakhir tidak dapat menghapus akunnya sendiri" });
+      }
+    }
     logAudit({
       userId: uid,
       action: "delete",

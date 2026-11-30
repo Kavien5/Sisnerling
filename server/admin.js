@@ -4,13 +4,14 @@ const { pool } = require("./db");
 const { requireRole } = require("./auth");
 const { logAudit } = require("./auditLog");
 const { getSecuritySettings, saveSecuritySettings, LIMITS: SECURITY_LIMITS } = require("./securitySettings");
+const { normalizeNip, isValidNip, isNipDuplicateError } = require("./userValidation");
 
 const router = express.Router();
 
-// Seluruh route di sini dikunci: hanya Super Admin.
-router.use(requireRole("super_admin"));
+// Seluruh route di sini dikunci: hanya admin.
+router.use(requireRole("admin"));
 
-const ROLES = ["user", "admin", "super_admin"];
+const ROLES = ["user", "user_entry", "admin"];
 
 function validateEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
@@ -21,7 +22,7 @@ function validateEmail(email) {
 router.get("/users", async (_req, res, next) => {
   try {
     const [rows] = await pool.query(
-      `SELECT u.id, u.nama, u.email, u.role, u.avatar, u.password_plain, u.created_at,
+      `SELECT u.id, u.nama, u.email, u.nip, u.role, u.avatar, u.password_plain, u.created_at,
               (SELECT COUNT(*) FROM admin_table_permissions p WHERE p.user_id = u.id) AS jumlah_tugas
        FROM users u
        ORDER BY u.id ASC`
@@ -36,22 +37,26 @@ router.post("/users", async (req, res, next) => {
   try {
     const nama = String(req.body.nama || "").trim();
     const email = String(req.body.email || "").trim().toLowerCase();
+    const nip = normalizeNip(req.body.nip);
     const password = String(req.body.password || "");
     const role = ROLES.includes(req.body.role) ? req.body.role : "user";
 
     if (!nama || nama.length < 2) return res.status(400).json({ error: "Nama minimal 2 karakter" });
     if (!validateEmail(email)) return res.status(400).json({ error: "Format email tidak valid" });
+    if (!isValidNip(nip)) return res.status(400).json({ error: "NIP wajib diisi dan harus terdiri dari 18 angka." });
     const { password_min_length } = await getSecuritySettings();
     if (!password || password.length < password_min_length) {
       return res.status(400).json({ error: `Password minimal ${password_min_length} karakter` });
     }
     const [[dup]] = await pool.query("SELECT id FROM users WHERE email = ?", [email]);
     if (dup) return res.status(409).json({ error: "Email sudah terdaftar" });
+    const [[dupNip]] = await pool.query("SELECT id FROM users WHERE nip = ?", [nip]);
+    if (dupNip) return res.status(409).json({ error: "NIP sudah terdaftar." });
 
     const hash = await bcrypt.hash(password, 10);
     const [result] = await pool.query(
-      "INSERT INTO users (nama, email, password_hash, password_plain, role) VALUES (?, ?, ?, ?, ?)",
-      [nama, email, hash, password, role]
+      "INSERT INTO users (nama, email, nip, password_hash, password_plain, role) VALUES (?, ?, ?, ?, ?, ?)",
+      [nama, email, nip, hash, password, role]
     );
     logAudit({
       userId: req.user.id,
@@ -64,6 +69,7 @@ router.post("/users", async (req, res, next) => {
     });
     res.status(201).json({ id: result.insertId, message: "Pengguna berhasil dibuat" });
   } catch (err) {
+    if (isNipDuplicateError(err)) return res.status(409).json({ error: "NIP sudah terdaftar." });
     next(err);
   }
 });
@@ -71,7 +77,7 @@ router.post("/users", async (req, res, next) => {
 router.put("/users/:id", async (req, res, next) => {
   try {
     const uid = Number(req.params.id);
-    const [[user]] = await pool.query("SELECT id, nama, email, role FROM users WHERE id = ?", [uid]);
+    const [[user]] = await pool.query("SELECT id, nama, email, nip, role FROM users WHERE id = ?", [uid]);
     if (!user) return res.status(404).json({ error: "Pengguna tidak ditemukan" });
 
     const sets = [];
@@ -91,6 +97,16 @@ router.put("/users/:id", async (req, res, next) => {
       sets.push("email = ?");
       params.push(em);
     }
+    if (req.body.nip !== undefined) {
+      const nip = normalizeNip(req.body.nip);
+      if (!isValidNip(nip)) {
+        return res.status(400).json({ error: "NIP harus terdiri dari tepat 18 angka." });
+      }
+      const [[dupeNip]] = await pool.query("SELECT id FROM users WHERE nip = ? AND id <> ?", [nip, uid]);
+      if (dupeNip) return res.status(409).json({ error: "NIP sudah terdaftar." });
+      sets.push("nip = ?");
+      params.push(nip);
+    }
     if (req.body.password !== undefined && String(req.body.password) !== "") {
       const pw = String(req.body.password);
       const { password_min_length } = await getSecuritySettings();
@@ -106,15 +122,15 @@ router.put("/users/:id", async (req, res, next) => {
     if (req.body.role !== undefined) {
       const role = req.body.role;
       if (!ROLES.includes(role)) return res.status(400).json({ error: "Role tidak valid" });
-      // Jangan biarkan Super Admin menurunkan dirinya sendiri.
-      if (uid === req.user.id && role !== "super_admin") {
+      // Jangan biarkan admin menurunkan dirinya sendiri.
+      if (uid === req.user.id && role !== "admin") {
         return res.status(400).json({ error: "Anda tidak dapat menurunkan role pada diri sendiri" });
       }
-      // Pastikan minimal satu Super Admin tetap ada.
-      if (user.role === "super_admin" && role !== "super_admin") {
-        const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin'");
+      // Pastikan minimal satu admin tetap ada.
+      if (user.role === "admin" && role !== "admin") {
+        const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
         if (Number(n) <= 1) {
-          return res.status(400).json({ error: "Minimal harus ada satu Super Admin" });
+          return res.status(400).json({ error: "Minimal harus ada satu admin" });
         }
       }
       sets.push("role = ?");
@@ -135,12 +151,14 @@ router.put("/users/:id", async (req, res, next) => {
         nama: req.body.nama !== undefined ? String(req.body.nama).trim() : user.nama,
         email: req.body.email !== undefined ? String(req.body.email).trim().toLowerCase() : user.email,
         role: req.body.role !== undefined ? req.body.role : user.role,
+        nip_diperbarui: req.body.nip !== undefined,
         password_diganti: !!req.body.password,
       },
       req,
     });
     res.json({ message: "Pengguna berhasil diperbarui" });
   } catch (err) {
+    if (isNipDuplicateError(err)) return res.status(409).json({ error: "NIP sudah terdaftar." });
     next(err);
   }
 });
@@ -153,10 +171,10 @@ router.delete("/users/:id", async (req, res, next) => {
     }
     const [[user]] = await pool.query("SELECT id, nama, email, role FROM users WHERE id = ?", [uid]);
     if (!user) return res.status(404).json({ error: "Pengguna tidak ditemukan" });
-    if (user.role === "super_admin") {
-      const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin'");
+    if (user.role === "admin") {
+      const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
       if (Number(n) <= 1) {
-        return res.status(400).json({ error: "Minimal harus ada satu Super Admin" });
+        return res.status(400).json({ error: "Minimal harus ada satu admin" });
       }
     }
     logAudit({
@@ -331,8 +349,8 @@ router.post("/permissions", async (req, res, next) => {
     }
     const [[user]] = await pool.query("SELECT id, role FROM users WHERE id = ?", [userId]);
     if (!user) return res.status(404).json({ error: "Pengguna tidak ditemukan" });
-    if (user.role !== "admin") {
-      return res.status(400).json({ error: "Penugasan tabel hanya untuk pengguna berperan Admin" });
+    if (user.role !== "user_entry") {
+      return res.status(400).json({ error: "Penugasan tabel hanya untuk pengguna berperan User Entry" });
     }
     if (!(await tableExists(tipe, tabelId))) {
       return res.status(404).json({ error: "Tabel/spreadsheet tidak ditemukan" });
@@ -405,7 +423,7 @@ router.put("/permissions/:id", async (req, res, next) => {
     if (req.body.userId !== undefined) {
       const n = Number(req.body.userId);
       const [[u]] = await pool.query("SELECT id, role FROM users WHERE id = ?", [n]);
-      if (!u || u.role !== "admin") return res.status(400).json({ error: "Admin tujuan tidak valid" });
+      if (!u || u.role !== "user_entry") return res.status(400).json({ error: "User Entry tujuan tidak valid" });
       sets.push("user_id = ?");
       params.push(n);
     }
@@ -523,7 +541,7 @@ async function findOriginalSheet({ workbookKey, sheetName, sheetId }) {
     || null;
 }
 
-// Daftar aturan (dengan nama admin) - hanya Super Admin.
+// Daftar aturan (dengan nama user entry) - hanya admin.
 router.get("/scopes", async (req, res, next) => {
   try {
     const where = [];
@@ -556,7 +574,7 @@ router.post("/scopes", async (req, res, next) => {
     if (!LEVELS.includes(level)) return res.status(400).json({ error: "Cakupan tidak valid" });
     const [[admin]] = await pool.query("SELECT id, role FROM users WHERE id = ?", [adminId]);
     if (!admin) return res.status(404).json({ error: "Admin tidak ditemukan" });
-    if (admin.role !== "admin") return res.status(400).json({ error: "Penugasan hanya untuk role Admin" });
+    if (admin.role !== "user_entry") return res.status(400).json({ error: "Penugasan hanya untuk role User Entry" });
 
     const workbookKey = String(req.body.workbookKey || "").trim();
     const workbookName = String(req.body.workbookName || workbookKey).trim();
@@ -875,8 +893,6 @@ router.get("/maintenance", async (_req, res, next) => {
       active: !!cfg.active,
       title: cfg.title || "Maintenance",
       message: cfg.message || "",
-      start_at: cfg.start_at || null,
-      end_at: cfg.end_at || null,
     });
   } catch (err) {
     next(err);
@@ -895,9 +911,7 @@ router.put("/maintenance", async (req, res, next) => {
     const active = req.body.active !== undefined ? !!req.body.active : !!prev.active;
     const title = req.body.title !== undefined ? String(req.body.title).trim() : (prev.title || "Maintenance");
     const message = req.body.message !== undefined ? String(req.body.message).trim() : (prev.message || "");
-    const start_at = req.body.start_at !== undefined ? (req.body.start_at || null) : (prev.start_at || null);
-    const end_at = req.body.end_at !== undefined ? (req.body.end_at || null) : (prev.end_at || null);
-    const cfg = { active, title, message, start_at, end_at };
+    const cfg = { active, title, message };
     await pool.query(
       `INSERT INTO app_settings (skey, svalue) VALUES ('maintenance', ?)
        ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)`,
@@ -908,7 +922,7 @@ router.put("/maintenance", async (req, res, next) => {
       action: active ? "update" : "update",
       module: "maintenance",
       description: active ? "Mengaktifkan mode maintenance" : "Menonaktifkan mode maintenance",
-      oldData: { active: !!prev.active, title: prev.title || "", end_at: prev.end_at || null },
+      oldData: { active: !!prev.active, title: prev.title || "" },
       newData: cfg,
       req,
     });

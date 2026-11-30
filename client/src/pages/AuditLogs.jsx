@@ -1,6 +1,7 @@
 import React from "react";
 import { api } from "../api.js";
 import Modal from "../components/Modal.jsx";
+import "./AuditLogs.css";
 import {
   IconSearch,
   IconHistory,
@@ -12,6 +13,7 @@ import {
   IconCheck,
   IconBookmark,
   IconRotate,
+  IconArrowDown,
 } from "../components/Icons.jsx";
 import { roleLabel } from "../auth.js";
 
@@ -46,7 +48,8 @@ const MODULE_LABELS = {
   settings: "Pengaturan",
   backup: "Backup",
   system: "Sistem",
-  collab: "Kolaborasi",
+  collab: "Spreadsheet",
+  neraca: "Input & Pengolahan Neraca",
   audit: "Audit Log",
 };
 
@@ -96,6 +99,43 @@ const fmtFull = (d) => {
   return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())} ${p(dt.getHours())}:${p(dt.getMinutes())}:${p(dt.getSeconds())}`;
 };
 
+function expiryWarning(row, now) {
+  if (Boolean(Number(row.is_saved)) || Boolean(Number(row.is_archived))) return null;
+  const expiry = new Date(row.expires_at || new Date(row.created_at).getTime() + 3 * 24 * 60 * 60 * 1000);
+  const remaining = expiry.getTime() - now;
+  if (!Number.isFinite(remaining) || remaining > 24 * 60 * 60 * 1000) return null;
+  if (remaining <= 0) return { text: "Segera dihapus", urgent: true };
+  const minutes = Math.ceil(remaining / 60000);
+  const hours = Math.floor(minutes / 60);
+  const restMinutes = minutes % 60;
+  return {
+    text: hours > 0 ? `Habis dalam ${hours} jam ${restMinutes} menit` : `Habis dalam ${minutes} menit`,
+    urgent: remaining <= 6 * 60 * 60 * 1000,
+  };
+}
+
+function groupLogsByUser(logs) {
+  const groups = new Map();
+  logs.forEach((log) => {
+    const name = log.nama_user || "(akun terhapus)";
+    const role = log.role_user || "user";
+    const key = log.user_id ? `user:${log.user_id}` : `account:${role}:${name}`;
+    if (!groups.has(key)) groups.set(key, { key, userId: log.user_id, name, role, logs: [] });
+    groups.get(key).logs.push(log);
+  });
+  return Array.from(groups.values());
+}
+
+function userInitials(name) {
+  return String(name || "?")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0] || "")
+    .join("")
+    .toUpperCase();
+}
+
 const fmtVal = (v) => {
   if (v === null || v === undefined) return "–";
   if (v === true || v === false) return v ? "Ya" : "Tidak";
@@ -116,6 +156,130 @@ function buildDiffRows(oldObj, newObj) {
 const PER_PAGE_OPTIONS = [10, 20, 50, 100];
 
 export default function AuditLogs({ user }) {
+  if (user?.role !== "admin") return <ReadOnlyAuditLogs />;
+  return <SuperAdminAuditLogs user={user} />;
+}
+
+function ReadOnlyAuditLogs() {
+  const [data, setData] = React.useState([]);
+  const [expandedGroups, setExpandedGroups] = React.useState(new Set());
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState("");
+  const [refreshKey, setRefreshKey] = React.useState(0);
+
+  React.useEffect(() => {
+    let active = true;
+    let timeout;
+    const load = (showLoading = false) => {
+      if (showLoading) setLoading(true);
+      if (showLoading) setError("");
+      api.getAuditLogs({ page: 1, perPage: 50, scope: "all" })
+        .then((res) => {
+          if (active) setData(res.data || []);
+        })
+        .catch((err) => {
+          if (active && showLoading) setError(err.message || "Gagal memuat catatan aktivitas");
+        })
+        .finally(() => {
+          if (active && showLoading) setLoading(false);
+          if (active) timeout = setTimeout(() => load(), 30000);
+        });
+    };
+    load(true);
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+    };
+  }, [refreshKey]);
+
+  const groups = groupLogsByUser(data);
+  const toggleGroup = (key) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  return (
+    <div className="page-container audit-page audit-page-readonly">
+      <div className="page-header audit-page-header">
+        <div className="audit-title">
+          <span className="audit-title-icon"><IconHistory size={21} /></span>
+          <div>
+            <h2>Aktivitas Sistem</h2>
+            <p>Ringkasan aktivitas terbaru dari seluruh akun.</p>
+          </div>
+        </div>
+        <button className="btn btn-outline audit-refresh" onClick={() => setRefreshKey((key) => key + 1)} disabled={loading}>
+          <IconRotate size={14} />
+          Muat ulang
+        </button>
+      </div>
+      <div className="table-wrap audit-table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Waktu</th>
+              <th>Pengguna</th>
+              <th>Aktivitas</th>
+              <th>Modul</th>
+              <th>Catatan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr><td colSpan={5}><div className="empty-state">Memuat catatan aktivitas...</div></td></tr>
+            ) : error ? (
+              <tr><td colSpan={5}><div className="empty-state">{error}</div></td></tr>
+            ) : data.length === 0 ? (
+              <tr><td colSpan={5}><div className="empty-state">Belum ada catatan aktivitas</div></td></tr>
+            ) : groups.map((group) => (
+              <React.Fragment key={group.key}>
+                <tr className="audit-group-header">
+                  <td colSpan={5}>
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(group.key)}
+                      aria-expanded={expandedGroups.has(group.key)}
+                      className="audit-account-toggle"
+                    >
+                      <span className="audit-chevron"><IconArrowDown size={15} /></span>
+                      <span className="audit-avatar">{userInitials(group.name)}</span>
+                      <span className="audit-account-name">
+                        <strong>{group.name}</strong>
+                        <span>{roleLabel(group.role)}</span>
+                      </span>
+                      <span className="audit-account-count">{group.logs.length} aktivitas</span>
+                    </button>
+                  </td>
+                </tr>
+                {expandedGroups.has(group.key) && group.logs.map((row) => (
+                  <tr key={row.id} className="audit-log-row">
+                    <td className="text-nowrap">{fmtFull(row.created_at)}</td>
+                    <td style={{ paddingLeft: 28 }}>
+                      <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                        <span style={{ fontWeight: 600 }}>{row.nama_user || "(akun terhapus)"}</span>
+                        <span style={{ fontSize: 11, color: "var(--ink-3)" }}>{roleLabel(row.role_user || "user")}</span>
+                      </span>
+                    </td>
+                    <td><span style={badgeStyle(row.action)}>{actionLabel(row.action)}</span></td>
+                    <td>{moduleLabel(row.module)}</td>
+                    <td>{row.description || "-"}</td>
+                  </tr>
+                ))}
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function SuperAdminAuditLogs({ user }) {
+  const [refreshKey, setRefreshKey] = React.useState(0);
   const [q, setQ] = React.useState("");
   const [qInput, setQInput] = React.useState("");
   const [userId, setUserId] = React.useState("");
@@ -144,14 +308,25 @@ export default function AuditLogs({ user }) {
 
   // Checklist batch selection
   const [selectedIds, setSelectedIds] = React.useState([]);
+  const [expandedGroups, setExpandedGroups] = React.useState(new Set());
 
   // Modal states
   const [detail, setDetail] = React.useState(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
+  const [savingIds, setSavingIds] = React.useState([]);
+  const [deletingIds, setDeletingIds] = React.useState([]);
+  const [saveError, setSaveError] = React.useState("");
+  const [clockNow, setClockNow] = React.useState(Date.now());
+
+  React.useEffect(() => {
+    const interval = setInterval(() => setClockNow(Date.now()), 60 * 1000);
+    return () => clearInterval(interval);
+  }, []);
 
   // Restore Modal State
   const [restoreModal, setRestoreModal] = React.useState(null);
   const [restorePreview, setRestorePreview] = React.useState(null);
+  const [selectedRestoreFields, setSelectedRestoreFields] = React.useState(new Set());
   const [restoreLoading, setRestoreLoading] = React.useState(false);
   const [restoreExecuting, setRestoreExecuting] = React.useState(false);
 
@@ -160,6 +335,29 @@ export default function AuditLogs({ user }) {
   const [showGuide, setShowGuide] = React.useState(false);
 
   const [meta, setMeta] = React.useState({ users: [], actions: [], modules: [] });
+  const logGroups = groupLogsByUser(data);
+
+  const toggleGroup = (key) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleAllGroups = () => {
+    const allExpanded = logGroups.length > 0 && logGroups.every((group) => expandedGroups.has(group.key));
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      logGroups.forEach((group) => {
+        if (allExpanded) next.delete(group.key);
+        else next.add(group.key);
+      });
+      return next;
+    });
+  };
+  const allGroupsExpanded = logGroups.length > 0 && logGroups.every((group) => expandedGroups.has(group.key));
 
   const showToast = (msg, type = "success") => {
     setToast({ msg, type });
@@ -181,8 +379,8 @@ export default function AuditLogs({ user }) {
   }, [loadRetentionStatus]);
 
   const fetchLogs = React.useCallback(
-    async (p = page, pp = perPage, sc = scope) => {
-      setLoading(true);
+    async (p = page, pp = perPage, sc = scope, { quiet = false } = {}) => {
+      if (!quiet) setLoading(true);
       try {
         const res = await api.getAuditLogs({
           page: p,
@@ -199,12 +397,14 @@ export default function AuditLogs({ user }) {
         setTotal(res.total || 0);
         setTotalPages(res.totalPages || 1);
         setPage(res.page || 1);
-        setSelectedIds([]);
+        if (!quiet) setSelectedIds([]);
       } catch (err) {
-        setData([]);
-        setTotal(0);
+        if (!quiet) {
+          setData([]);
+          setTotal(0);
+        }
       } finally {
-        setLoading(false);
+        if (!quiet) setLoading(false);
       }
     },
     [page, perPage, scope, q, userId, action, module, from, to]
@@ -213,7 +413,21 @@ export default function AuditLogs({ user }) {
   React.useEffect(() => {
     fetchLogs(1, perPage, scope);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, userId, action, module, from, to, perPage, scope]);
+  }, [q, userId, action, module, from, to, perPage, scope, refreshKey]);
+
+  React.useEffect(() => {
+    let active = true;
+    let timeout;
+    const poll = async () => {
+      await fetchLogs(page, perPage, scope, { quiet: true });
+      if (active) timeout = setTimeout(poll, 30000);
+    };
+    timeout = setTimeout(poll, 30000);
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+    };
+  }, [fetchLogs, page, perPage, scope]);
 
   const goPage = (p) => {
     if (p < 1 || p > totalPages) return;
@@ -238,14 +452,54 @@ export default function AuditLogs({ user }) {
     }
   };
 
+  const toggleSaved = async (row) => {
+    const isSaved = !Boolean(Number(row.is_saved));
+    setSaveError("");
+    setSavingIds((ids) => [...ids, row.id]);
+    try {
+      await api.setAuditLogSaved(row.id, isSaved);
+      setData((rows) => rows.map((item) => item.id === row.id ? { ...item, is_saved: isSaved ? 1 : 0 } : item));
+      setDetail((item) => item && item.id === row.id ? { ...item, is_saved: isSaved ? 1 : 0 } : item);
+    } catch (err) {
+      setSaveError(err.message || "Status simpan audit log gagal diperbarui.");
+    } finally {
+      setSavingIds((ids) => ids.filter((id) => id !== row.id));
+    }
+  };
+
+  const deleteLog = async (row) => {
+    if (!window.confirm(`Hapus audit log "${row.description || row.action}"? Tindakan ini tidak dapat dibatalkan.`)) return;
+    setSaveError("");
+    setDeletingIds((ids) => [...ids, row.id]);
+    try {
+      await api.deleteAuditLog(row.id);
+      setData((rows) => rows.filter((item) => item.id !== row.id));
+      setTotal((count) => Math.max(0, count - 1));
+      setDetail((item) => item && item.id === row.id ? null : item);
+      if (data.length === 1 && page > 1) {
+        await fetchLogs(page - 1, perPage);
+      }
+    } catch (err) {
+      setSaveError(err.message || "Audit log gagal dihapus.");
+    } finally {
+      setDeletingIds((ids) => ids.filter((id) => id !== row.id));
+    }
+  };
+
   // Buka Pratinjau Restore (3 Kolom + Deteksi Konflik)
   const openRestoreModal = async (row) => {
     setRestoreModal(row);
     setRestorePreview(null);
+    setSelectedRestoreFields(new Set());
     setRestoreLoading(true);
     try {
       const preview = await api.getAuditRestorePreview(row.id);
       setRestorePreview(preview);
+      setSelectedRestoreFields(new Set(
+        preview.diff
+          .filter((item) => item.changed && item.selection_key)
+          .map((item) => item.selection_key)
+      ));
     } catch (err) {
       showToast(err.message || "Gagal memuat pratinjau pemulihan", "error");
       setRestoreModal(null);
@@ -259,10 +513,11 @@ export default function AuditLogs({ user }) {
     if (!restoreModal) return;
     setRestoreExecuting(true);
     try {
-      const res = await api.executeAuditRestore(restoreModal.id);
+      const res = await api.executeAuditRestore(restoreModal.id, [...selectedRestoreFields]);
       showToast(res.message || "Data berhasil dipulihkan!", "success");
       setRestoreModal(null);
       setRestorePreview(null);
+      setSelectedRestoreFields(new Set());
       fetchLogs(page, perPage, scope);
       loadRetentionStatus();
     } catch (err) {
@@ -271,6 +526,18 @@ export default function AuditLogs({ user }) {
       setRestoreExecuting(false);
     }
   };
+
+  const toggleRestoreField = (field) => {
+    setSelectedRestoreFields((current) => {
+      const next = new Set(current);
+      if (next.has(field)) next.delete(field);
+      else next.add(field);
+      return next;
+    });
+  };
+  const selectableRestoreRows = restorePreview?.diff?.filter((row) => row.selection_key) || [];
+  const allRestoreRowsSelected = selectableRestoreRows.length > 0 &&
+    selectableRestoreRows.every((row) => selectedRestoreFields.has(row.selection_key));
 
   // Toggle Arsip / Simpan Riwayat
   const handleToggleArchive = async (row) => {
@@ -345,8 +612,7 @@ export default function AuditLogs({ user }) {
   };
 
   return (
-    <div className="page">
-      {/* Toast Notifikasi */}
+    <div className="page audit-page">
       {toast && (
         <div
           style={{
@@ -364,23 +630,22 @@ export default function AuditLogs({ user }) {
             display: "flex",
             alignItems: "center",
             gap: 10,
-            animation: "fadeIn 0.2s ease-out",
           }}
         >
           {toast.type === "error" ? <IconAlert size={18} /> : <IconCheck size={18} />}
           <span>{toast.msg}</span>
         </div>
       )}
-
-      {/* Header Halaman */}
-      <div className="page-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
-        <div>
-          <h2>Audit Log & Restore Data</h2>
-          <p style={{ color: "var(--ink-3)", fontSize: 13 }}>
-            Pencatatan aktivitas pengguna, retensi 72 jam, auto-backup snapshot, dan pemulihan data (Undo/Redo).
-          </p>
+      <div className="page-head audit-page-header">
+        <div className="audit-title">
+          <span className="audit-title-icon"><IconHistory size={21} /></span>
+          <div>
+            <h2>Aktivitas Sistem</h2>
+            <p>Pantau aktivitas akun, simpan riwayat penting, dan pulihkan perubahan.</p>
+            <p style={{ color: "var(--ink-3)", fontSize: 12, marginTop: 4 }}>Log yang tidak disimpan akan dihapus otomatis setelah 3 hari.</p>
+          </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className="audit-header-actions">
           <button
             className="btn btn-outline btn-sm"
             style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
@@ -389,8 +654,17 @@ export default function AuditLogs({ user }) {
             <IconHistory size={14} />
             {showGuide ? "Tutup Panduan" : "Panduan & Cara Kerja"}
           </button>
+          <button className="btn btn-outline audit-refresh" onClick={() => setRefreshKey((key) => key + 1)} disabled={loading}>
+            <IconRotate size={14} />
+            Muat ulang
+          </button>
         </div>
       </div>
+      {saveError && (
+        <div role="alert" style={{ color: "#b91c1c", background: "#fef2f2", padding: "10px 14px", borderRadius: 8, marginBottom: 12 }}>
+          {saveError}
+        </div>
+      )}
 
       {/* Box Penjelasan & Panduan Lengkap (Sesuai Permintaan Penjelasan Halaman) */}
       {showGuide && (
@@ -430,7 +704,7 @@ export default function AuditLogs({ user }) {
               <div style={{ background: "#ffffff", padding: 12, borderRadius: 8, border: "1px solid #e2e8f0" }}>
                 <strong style={{ color: "#b45309", display: "block", marginBottom: 4 }}>3. Pemulihan Data (Restore / Undo)</strong>
                 <p style={{ margin: 0, fontSize: 12, color: "#475569" }}>
-                  Super Admin dapat menekan tombol <strong>Restore</strong> untuk mengembalikan data (Data Barang, Neraca, Spreadsheet Statistik, Kategori) ke kondisi sebelum aksi dilakukan, lengkap dengan pratinjau 3 kolom dan deteksi konflik.
+                  Admin dapat menekan tombol <strong>Restore</strong> untuk memilih field yang ingin dikembalikan (Data Barang, Neraca, Spreadsheet Statistik, Kategori), lengkap dengan pratinjau nilai dan deteksi konflik. Aksi tambah/hapus dipulihkan sebagai satu kesatuan.
                 </p>
               </div>
               <div style={{ background: "#ffffff", padding: 12, borderRadius: 8, border: "1px solid #e2e8f0" }}>
@@ -476,7 +750,6 @@ export default function AuditLogs({ user }) {
         </div>
       )}
 
-      {/* Card Utama */}
       <div className="card">
         {/* Tab Switcher Scope Riwayat */}
         <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--border-color, #e2e8f0)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -574,6 +847,14 @@ export default function AuditLogs({ user }) {
             <IconHistory size={14} /> {total.toLocaleString("id-ID")} entri tercatat
           </span>
           <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={toggleAllGroups}
+              disabled={!logGroups.length}
+            >
+              {allGroupsExpanded ? "Tutup semua akun" : "Buka semua akun"}
+            </button>
             <span className="pagination-info">Per halaman</span>
             <select
               className="select-filter"
@@ -589,8 +870,8 @@ export default function AuditLogs({ user }) {
         </div>
 
         {/* Tabel Data Audit Log */}
-        <div className="table-wrap">
-          <table className="table">
+        <div className="table-wrap audit-table-wrap">
+          <table className="table audit-log-table">
             <thead>
               <tr>
                 <th style={{ width: 36, textAlign: "center" }}>
@@ -606,20 +887,21 @@ export default function AuditLogs({ user }) {
                 <th>Aktivitas</th>
                 <th>Modul</th>
                 <th>Deskripsi</th>
+                <th>IP</th>
                 <th>Status Pemulihan</th>
-                <th style={{ width: 190, textAlign: "right" }}>Aksi</th>
+                <th style={{ width: 280, textAlign: "right" }}>Aksi</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={9}>
                     <div className="empty-state">Memuat data log...</div>
                   </td>
                 </tr>
               ) : data.length === 0 ? (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={9}>
                     <div className="empty-state">
                       <div className="big"><IconHistory size={42} /></div>
                       Tidak ada log yang cocok
@@ -627,10 +909,43 @@ export default function AuditLogs({ user }) {
                   </td>
                 </tr>
               ) : (
-                data.map((r) => {
+                logGroups.map((group) => (
+                  <React.Fragment key={group.key}>
+                    <tr className="audit-group-header">
+                      <td colSpan={9}>
+                        <div className="audit-group-content">
+                          <button
+                            type="button"
+                            onClick={() => toggleGroup(group.key)}
+                            aria-expanded={expandedGroups.has(group.key)}
+                            className="audit-account-toggle"
+                          >
+                            <span className="audit-chevron"><IconArrowDown size={15} /></span>
+                            <span className="audit-avatar">{userInitials(group.name)}</span>
+                            <span className="audit-account-name">
+                              <strong>{group.name}</strong>
+                              <span>{roleLabel(group.role)}</span>
+                            </span>
+                            <span className="audit-account-count">{group.logs.length} log di halaman ini</span>
+                          </button>
+                          {group.userId && String(userId) !== String(group.userId) && (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm audit-account-filter"
+                              onClick={() => { setUserId(String(group.userId)); setPage(1); }}
+                              title="Tampilkan seluruh log yang cocok dengan filter untuk akun ini"
+                            >
+                              Semua log akun ini
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                    {expandedGroups.has(group.key) && group.logs.map((r) => {
                   const isChecked = selectedIds.includes(r.id);
+                  const warning = expiryWarning(r, clockNow);
                   return (
-                    <tr key={r.id} style={{ background: isChecked ? "rgba(224, 242, 254, 0.4)" : undefined }}>
+                    <tr key={r.id} className={`audit-log-row${isChecked ? " is-selected" : ""}`}>
                       <td style={{ textAlign: "center" }}>
                         <input
                           type="checkbox"
@@ -645,16 +960,10 @@ export default function AuditLogs({ user }) {
                             <span style={{ fontSize: 10, color: "#047857", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 3 }}>
                               <IconBookmark size={11} /> Tersimpan Permanen
                             </span>
-                          ) : r.expires_in_hours !== null ? (
-                            r.expires_in_hours <= 24 ? (
-                              <span style={{ fontSize: 10, color: "#b91c1c", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 3 }}>
-                                <IconAlert size={11} /> Kedaluwarsa dlm {r.expires_in_hours} jam
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: 10, color: "var(--ink-3)" }}>
-                                Aktif ({r.expires_in_hours} jam lagi)
-                              </span>
-                            )
+                          ) : Boolean(Number(r.is_saved)) ? (
+                            <span style={{ fontSize: 10, color: "#047857", fontWeight: 600 }}>Disimpan</span>
+                          ) : warning ? (
+                            <span style={{ fontSize: 10, color: warning.urgent ? "#b91c1c" : "#b45309", fontWeight: 700 }}>{warning.text}</span>
                           ) : null}
                         </div>
                       </td>
@@ -671,6 +980,7 @@ export default function AuditLogs({ user }) {
                       <td><span style={badgeStyle(r.action)}>{actionLabel(r.action)}</span></td>
                       <td>{moduleLabel(r.module)}</td>
                       <td style={{ maxWidth: 360 }}>{r.description || "-"}</td>
+                      <td className="text-nowrap" style={{ color: "var(--ink-3)", fontSize: 12 }}>{r.ip_address || "-"}</td>
                       <td>
                         {r.is_restored ? (
                           <span
@@ -694,6 +1004,24 @@ export default function AuditLogs({ user }) {
                       </td>
                       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                         <div style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                          <button
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: "4px 8px", fontSize: 11 }}
+                            onClick={() => toggleSaved(r)}
+                            disabled={savingIds.includes(r.id) || deletingIds.includes(r.id)}
+                            aria-label={Boolean(Number(r.is_saved)) ? "Lepas simpan log" : "Tandai log"}
+                          >
+                            {Boolean(Number(r.is_saved)) ? "Ditandai" : "Tandai"}
+                          </button>
+                          <button
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: "4px 8px", fontSize: 11 }}
+                            onClick={() => deleteLog(r)}
+                            disabled={savingIds.includes(r.id) || deletingIds.includes(r.id)}
+                            aria-label="Hapus log"
+                          >
+                            Hapus
+                          </button>
                           {/* Tombol Detail Diff */}
                           <button
                             className="btn btn-outline btn-sm"
@@ -720,9 +1048,11 @@ export default function AuditLogs({ user }) {
                                 gap: 4,
                               }}
                               onClick={() => openRestoreModal(r)}
-                              title="Kembalikan data ke kondisi sebelum aksi ini (Undo/Restore)"
+                              title={r.module === "neraca"
+                                ? "Batalkan perubahan neraca ini dan kembalikan nilai sebelum disimpan"
+                                : "Kembalikan data ke kondisi sebelum aksi ini"}
                             >
-                              <IconUndo size={11} /> Restore
+                              <IconUndo size={11} /> {r.module === "neraca" ? "Undo" : "Restore"}
                             </button>
                           )}
 
@@ -744,7 +1074,9 @@ export default function AuditLogs({ user }) {
                       </td>
                     </tr>
                   );
-                })
+                    })}
+                  </React.Fragment>
+                ))
               )}
             </tbody>
           </table>
@@ -800,6 +1132,8 @@ export default function AuditLogs({ user }) {
               <strong>
                 {detail.is_archived
                   ? "Tersimpan Permanen (Diarsipkan)"
+                  : Boolean(Number(detail.is_saved))
+                  ? "Ditandai untuk disimpan"
                   : detail.expires_in_hours !== null
                   ? `Aktif (sisa ${detail.expires_in_hours} jam)`
                   : "Aktif"}
@@ -855,7 +1189,9 @@ export default function AuditLogs({ user }) {
       {/* MODAL 2: Pratinjau & Konfirmasi Restore Data (Undo) 3 Kolom */}
       {restoreModal && (
         <Modal
-          title="Pratinjau & Konfirmasi Pemulihan Data (Restore / Undo)"
+          title={restoreModal.module === "neraca"
+            ? "Pratinjau & Konfirmasi Undo Perubahan Neraca"
+            : "Pratinjau & Konfirmasi Pemulihan Data (Restore / Undo)"}
           onClose={() => !restoreExecuting && setRestoreModal(null)}
           width="820px"
         >
@@ -866,6 +1202,27 @@ export default function AuditLogs({ user }) {
             </div>
           ) : restorePreview ? (
             <div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  marginBottom: 10,
+                  padding: "10px 12px",
+                  border: "1px solid #dbeafe",
+                  borderRadius: 8,
+                  background: "#eff6ff",
+                  fontSize: 12,
+                }}
+              >
+                <span>
+                  Pilih nilai yang ingin di-undo. Nilai turunan Neraca akan dihitung ulang otomatis; tambah/hapus data dipulihkan sebagai satu kesatuan.
+                </span>
+                <span style={{ whiteSpace: "nowrap", fontWeight: 700 }}>
+                  {selectedRestoreFields.size} dari {selectableRestoreRows.length} dipilih
+                </span>
+              </div>
               {/* Ringkasan Objek & Pelaku */}
               <div
                 style={{
@@ -920,15 +1277,27 @@ export default function AuditLogs({ user }) {
                 </div>
               )}
 
-              {/* Tabel Perbandingan 3 Kolom Sesuai Spesifikasi Dokumen */}
+              {/* Tabel perbandingan nilai dan pemilihan field untuk undo */}
               <div style={{ marginBottom: 16 }}>
                 <span style={{ fontSize: 12, fontWeight: 700, color: "var(--ink-2)", display: "block", marginBottom: 6 }}>
-                  Perbandingan Nilai (3 Kolom):
+                  Pilih perubahan yang akan dipulihkan:
                 </span>
                 <div className="diff-wrap" style={{ maxHeight: 320, overflowY: "auto" }}>
                   <table className="table" style={{ fontSize: 12 }}>
                     <thead>
                       <tr style={{ background: "#f1f5f9" }}>
+                        <th style={{ width: 52, textAlign: "center" }}>
+                          <input
+                            type="checkbox"
+                            aria-label="Pilih semua perubahan yang bisa di-undo"
+                            checked={allRestoreRowsSelected}
+                            disabled={selectableRestoreRows.length === 0 || restoreExecuting}
+                            onChange={(event) => {
+                              const fields = selectableRestoreRows.map((row) => row.selection_key);
+                              setSelectedRestoreFields(event.target.checked ? new Set(fields) : new Set());
+                            }}
+                          />
+                        </th>
                         <th style={{ width: 180 }}>Field / Atribut</th>
                         <th style={{ background: "#f8fafc" }}>Nilai Saat Ini di Database</th>
                         <th style={{ background: "#ecfdf5", color: "#047857" }}>Nilai Setelah Dipulihkan</th>
@@ -945,6 +1314,15 @@ export default function AuditLogs({ user }) {
                               backgroundColor: isConflict ? "rgba(254, 242, 242, 0.6)" : isChanged ? "rgba(240, 253, 244, 0.4)" : undefined,
                             }}
                           >
+                            <td style={{ textAlign: "center" }}>
+                              <input
+                                type="checkbox"
+                                aria-label={`Pilih ${r.field} untuk di-undo`}
+                                checked={Boolean(r.selection_key && selectedRestoreFields.has(r.selection_key))}
+                                disabled={!r.selection_key || restoreExecuting}
+                                onChange={() => toggleRestoreField(r.selection_key)}
+                              />
+                            </td>
                             <td style={{ fontWeight: 600 }}>
                               {r.field}
                               {isConflict && (
@@ -986,7 +1364,7 @@ export default function AuditLogs({ user }) {
                     gap: 6,
                   }}
                   onClick={confirmRestore}
-                  disabled={restoreExecuting || !restorePreview.can_restore}
+                  disabled={restoreExecuting || !restorePreview.can_restore || selectedRestoreFields.size === 0}
                 >
                   {restoreExecuting ? (
                     <>
@@ -996,7 +1374,11 @@ export default function AuditLogs({ user }) {
                   ) : (
                     <>
                       <IconUndo size={14} />
-                      {restorePreview.has_conflict ? "Tetap Pulihkan (Timpa Konflik)" : "Konfirmasi & Jalankan Restore"}
+                      {restorePreview.has_conflict
+                        ? "Tetap Undo (Timpa Konflik)"
+                        : restoreModal.module === "neraca"
+                          ? "Konfirmasi & Undo Perubahan"
+                          : "Konfirmasi & Jalankan Restore"}
                     </>
                   )}
                 </button>

@@ -34,6 +34,18 @@ async function initDatabase() {
   const schema = fs.readFileSync(schemaPath, "utf8");
   await admin.query(schema);
 
+  const [[chatConversationColumn]] = await admin.query(
+    `SELECT IS_NULLABLE AS nullable
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'chat_messages'
+       AND column_name = 'conversation_user_id'`
+  );
+  if (chatConversationColumn && chatConversationColumn.nullable !== "YES") {
+    await admin.query("ALTER TABLE chat_messages MODIFY conversation_user_id INT NULL");
+  }
+  await admin.query("UPDATE chat_messages SET conversation_user_id = NULL WHERE conversation_user_id IS NOT NULL");
+
   await admin.query(
     `UPDATE kategori SET nama_kategori = 'Neraca Fisik & Moneter Hutan', deskripsi = 'Data neraca fisik & moneter hutan' WHERE nama_kategori = 'Pegawai'`
   );
@@ -126,11 +138,54 @@ async function initDatabase() {
   );
   if (Number(colRole.n) === 0) {
     await admin.query(
-      "ALTER TABLE users ADD COLUMN role ENUM('user','admin','super_admin') NOT NULL DEFAULT 'user' AFTER email"
+      "ALTER TABLE users ADD COLUMN role ENUM('user','user_entry','admin') NOT NULL DEFAULT 'user' AFTER email"
+    );
+  }
+  // Migrasikan role lama satu kali: admin lama menjadi penginput (user_entry),
+  // sedangkan super_admin menjadi admin dengan kontrol penuh.
+  const [[roleColumn]] = await admin.query(
+    `SELECT column_type FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'role'`
+  );
+  const roleColumnType = String(roleColumn.column_type).toLowerCase();
+  if (roleColumnType.includes("super_admin")) {
+    await admin.query(
+      "ALTER TABLE users MODIFY COLUMN role ENUM('user','admin','super_admin','user_entry') NOT NULL DEFAULT 'user'"
+    );
+    await admin.query("UPDATE users SET role = 'user_entry' WHERE role = 'admin'");
+    await admin.query("UPDATE users SET role = 'admin' WHERE role = 'super_admin'");
+  }
+  if (roleColumnType !== "enum('user','user_entry','admin')") {
+    await admin.query(
+      "ALTER TABLE users MODIFY COLUMN role ENUM('user','user_entry','admin') NOT NULL DEFAULT 'user'"
     );
   }
 
-  // ---- Kolom password_plain: menyimpan password teks-biasa agar Super Admin
+  // ---- NIP pengguna: nullable untuk akun lama, unik untuk akun baru ----
+  const [[colNip]] = await admin.query(
+    `SELECT COUNT(*) AS n FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'nip'`
+  );
+  if (Number(colNip.n) === 0) {
+    await admin.query("ALTER TABLE users ADD COLUMN nip VARCHAR(18) NULL AFTER email");
+  }
+  const [[nipIndex]] = await admin.query(
+    `SELECT COUNT(*) AS n FROM information_schema.statistics
+     WHERE table_schema = DATABASE() AND table_name = 'users' AND index_name = 'uq_users_nip'`
+  );
+  if (Number(nipIndex.n) === 0) {
+    const [[duplicateNip]] = await admin.query(
+      `SELECT nip, COUNT(*) AS n FROM users
+       WHERE nip IS NOT NULL
+       GROUP BY nip HAVING COUNT(*) > 1 LIMIT 1`
+    );
+    if (duplicateNip) {
+      throw new Error(`Migrasi NIP dibatalkan: nilai NIP ${duplicateNip.nip} sudah digunakan lebih dari satu akun.`);
+    }
+    await admin.query("ALTER TABLE users ADD UNIQUE INDEX uq_users_nip (nip)");
+  }
+
+  // ---- Kolom password_plain: menyimpan password teks-biasa agar admin
   // bisa melihatnya di halaman Manajemen User & Admin (idempoten) ----
   const [[colPwPlain]] = await admin.query(
     `SELECT COUNT(*) AS n FROM information_schema.columns
@@ -193,7 +248,7 @@ async function initDatabase() {
     "ALTER TABLE admin_table_permissions ADD COLUMN kolom_izin JSON NULL AFTER can_edit");
   await ensureCol("admin_table_permissions", "baris_izin",
     "ALTER TABLE admin_table_permissions ADD COLUMN baris_izin JSON NULL AFTER kolom_izin");
-  // Asal baris izin: 'manual' (dibuat Super Admin di tabel izin lama) atau
+  // Asal baris izin: 'manual' (dibuat Admin di tabel izin lama) atau
   // 'scope' (dibuat otomatis oleh sistem aturan cakupan). Dipakai UI agar
   // baris yang sudah tak punya aturan induknya terlihat berbeda.
   await ensureCol("admin_table_permissions", "asal",
@@ -310,6 +365,7 @@ async function initDatabase() {
     new_data JSON NULL,
     ip_address VARCHAR(45) NULL,
     user_agent VARCHAR(300) NULL,
+    is_saved TINYINT(1) NOT NULL DEFAULT 0,
     is_archived TINYINT(1) NOT NULL DEFAULT 0,
     archived_at TIMESTAMP NULL,
     archived_by INT NULL,
@@ -326,6 +382,13 @@ async function initDatabase() {
     CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
 
+  const [[colAuditSaved]] = await admin.query(
+    `SELECT COUNT(*) AS n FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'audit_logs' AND column_name = 'is_saved'`
+  );
+  if (Number(colAuditSaved.n) === 0) {
+    await admin.query("ALTER TABLE audit_logs ADD COLUMN is_saved TINYINT(1) NOT NULL DEFAULT 0");
+  }
   await ensureCol("audit_logs", "is_archived",
     "ALTER TABLE audit_logs ADD COLUMN is_archived TINYINT(1) NOT NULL DEFAULT 0 AFTER user_agent");
   await ensureCol("audit_logs", "archived_at",
@@ -359,26 +422,26 @@ async function initDatabase() {
     KEY idx_ars_created (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
-  // ---- Seed SUPER ADMIN (hanya bila variabel env diset & belum ada) ----
+  // ---- Seed admin (variabel env lama dipertahankan agar konfigurasi tetap kompatibel) ----
   const seedEmail = (process.env.SEED_SUPER_ADMIN_EMAIL || "").trim().toLowerCase();
   const seedPass = process.env.SEED_SUPER_ADMIN_PASSWORD || "";
   if (seedEmail && seedPass) {
-    const [[superCount]] = await admin.query(
-      `SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin'`
+    const [[adminCount]] = await admin.query(
+      `SELECT COUNT(*) AS n FROM users WHERE role = 'admin'`
     );
-    if (Number(superCount.n) === 0) {
+    if (Number(adminCount.n) === 0) {
       const [[dup]] = await admin.query("SELECT id FROM users WHERE email = ?", [seedEmail]);
-      const nama = (process.env.SEED_SUPER_ADMIN_NAMA || "Super Admin").trim();
+      const nama = (process.env.SEED_SUPER_ADMIN_NAMA || "Admin").trim();
       const hash = await bcrypt.hash(seedPass, 10);
       if (dup) {
-        await admin.query("UPDATE users SET role = 'super_admin', password_hash = ?, password_plain = ? WHERE id = ?", [hash, seedPass, dup.id]);
+        await admin.query("UPDATE users SET role = 'admin', password_hash = ?, password_plain = ? WHERE id = ?", [hash, seedPass, dup.id]);
       } else {
         await admin.query(
-          "INSERT INTO users (nama, email, password_hash, password_plain, role) VALUES (?, ?, ?, ?, 'super_admin')",
+          "INSERT INTO users (nama, email, password_hash, password_plain, role) VALUES (?, ?, ?, ?, 'admin')",
           [nama, seedEmail, hash, seedPass]
         );
       }
-      console.log(`Super Admin siap: ${seedEmail} (via SEED_* env)`);
+      console.log(`Admin siap: ${seedEmail} (via SEED_* env)`);
     }
   }
 

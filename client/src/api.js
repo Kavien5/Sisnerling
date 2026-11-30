@@ -181,6 +181,12 @@ export const api = {
   },
   getAuditMeta: () => request("/api/audit/meta"),
   getAuditLogDetail: (id) => request(`/api/audit/logs/${id}`),
+  setAuditLogSaved: (id, isSaved) =>
+    request(`/api/audit/logs/${id}/saved`, {
+      method: "PUT",
+      body: JSON.stringify({ isSaved }),
+    }),
+  deleteAuditLog: (id) => request(`/api/audit/logs/${id}`, { method: "DELETE" }),
   getAuditRetentionStatus: () => request("/api/audit/retention-status"),
   archiveAuditLog: (id) => request(`/api/audit/logs/${id}/archive`, { method: "POST" }),
   unarchiveAuditLog: (id) => request(`/api/audit/logs/${id}/unarchive`, { method: "POST" }),
@@ -191,7 +197,11 @@ export const api = {
   cleanupExpiredAuditLogs: () =>
     request("/api/audit/cleanup-expired", { method: "POST" }),
   getAuditRestorePreview: (id) => request(`/api/audit/logs/${id}/restore-preview`),
-  executeAuditRestore: (id) => request(`/api/audit/logs/${id}/restore`, { method: "POST" }),
+  executeAuditRestore: (id, selectedFields) =>
+    request(`/api/audit/logs/${id}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ selected_fields: selectedFields }),
+    }),
   getDashboardGreeting: () => request("/api/dashboard/greeting"),
   setDashboardGreeting: (body) =>
     request("/api/dashboard/greeting", { method: "PUT", body: JSON.stringify(body) }),
@@ -241,7 +251,27 @@ export const api = {
     request("/api/statistical/formula", { method: "PUT", body: JSON.stringify(body) }),
   statisticalFormulaHistory: (sheetId, row, col) =>
     request(`/api/statistical/formula/history?sheet_id=${sheetId}&row=${row}&col=${col}`),
-  neracaSpreadsheet: () => request("/api/neraca"),
+  neracaSpreadsheet: (datasetId) =>
+    request(datasetId ? `/api/neraca?datasetId=${encodeURIComponent(datasetId)}` : "/api/neraca"),
+  neracaDatasets: () => request("/api/neraca/datasets"),
+  getNeracaTasks: () => request("/api/neraca/tasks"),
+  getNeracaResults: () => request("/api/neraca/results"),
+  getTimberHasil: () => request("/api/neraca/timber/hasil"),
+  saveTimberHasil: (sheet, year, values) =>
+    request(`/api/neraca/timber/hasil/${encodeURIComponent(sheet)}/${encodeURIComponent(year)}`, {
+      method: "PUT",
+      body: JSON.stringify({ values }),
+    }),
+  deleteTimberHasil: (sheet, year) =>
+    request(`/api/neraca/timber/hasil/${encodeURIComponent(sheet)}/${encodeURIComponent(year)}`, {
+      method: "DELETE",
+    }),
+  createNeracaTask: (body) =>
+    request("/api/neraca/tasks", { method: "POST", body: JSON.stringify(body) }),
+  startNeracaTask: (id) => request(`/api/neraca/tasks/${id}/start`, { method: "POST" }),
+  submitNeracaTask: (id) => request(`/api/neraca/tasks/${id}/submit`, { method: "POST" }),
+  reviewNeracaTask: (id, body) =>
+    request(`/api/neraca/tasks/${id}/review`, { method: "POST", body: JSON.stringify(body) }),
   neracaUpdateCell: (body) =>
     request("/api/neraca/cell", { method: "POST", body: JSON.stringify(body) }),
   neracaAddYear: (year) =>
@@ -263,6 +293,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ includeHidden }),
     }),
+  chatMessages: () => request("/api/chat/messages"),
+  sendChatMessage: (body) =>
+    request("/api/chat/messages", { method: "POST", body: JSON.stringify(body) }),
 };
 
 export const formatRupiah = (n) =>
