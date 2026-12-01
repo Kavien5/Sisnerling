@@ -1,15 +1,18 @@
 import React from "react";
 import { api } from "../api.js";
-import { canEditData } from "../auth.js";
+import { canEditData, isAdmin } from "../auth.js";
 import Logo from "../components/Logo.jsx";
+import Modal from "../components/Modal.jsx";
 import TimberLogo from "../components/TimberLogo.jsx";
 import { useToast } from "../components/Toast.jsx";
 import {
   IconAlert,
   IconCheck,
   IconCoins,
+  IconPlus,
   IconRotate,
   IconTable,
+  IconTrash,
 } from "../components/Icons.jsx";
 import "./InputPengolahanNeraca.css";
 import "./HasilPengolahanNeraca.css";
@@ -25,10 +28,14 @@ const SHEETS = [
 ];
 
 const REGIONAL_SHEETS = SHEETS.filter((sheet) => sheet.kind === "regional").map((sheet) => sheet.name);
-const REGIONAL_YEARS = Array.from({ length: 17 }, (_, index) => 2008 + index);
-const NATIONAL_YEARS = Array.from({ length: 35 }, (_, index) => 1990 + index);
-const DISPLAY_YEARS = [2020, 2021, 2022, 2023, 2024];
+const MIN_REGIONAL_YEAR = 2008;
+const MIN_NATIONAL_YEAR = 1990;
+const DEFAULT_DISPLAY_YEARS = [2020, 2021, 2022, 2023, 2024];
 const OPENING_STOCK_ENTRY_YEAR = 2020;
+
+function yearRange(start, end) {
+  return Array.from({ length: Math.max(0, end - start + 1) }, (_, index) => start + index);
+}
 
 const FIELDS = [
   "persediaanAwal",
@@ -102,9 +109,9 @@ function physicalFromValues(values, previous) {
   };
 }
 
-function calculateRegional(valuesByYear) {
+function calculateRegional(valuesByYear, years) {
   const rows = [];
-  REGIONAL_YEARS.forEach((year, index) => {
+  years.forEach((year, index) => {
     const previous = index > 0 ? rows[index - 1] : null;
     const values = { ...EMPTY_VALUES, ...(valuesByYear.get(year) || {}) };
     if (year > OPENING_STOCK_ENTRY_YEAR && previous) {
@@ -159,13 +166,21 @@ function calculateRegional(valuesByYear) {
   return rows;
 }
 
-function calculateNational(valuesByYear, regionalRows) {
+function calculateNational(valuesByYear, regionalRows, years) {
+  const regionalByYear = new Map();
+  REGIONAL_SHEETS.forEach((sheet) => {
+    (regionalRows[sheet] || []).forEach((row) => {
+      if (!regionalByYear.has(row.year)) regionalByYear.set(row.year, {});
+      regionalByYear.get(row.year)[sheet] = row;
+    });
+  });
   const rows = [];
-  NATIONAL_YEARS.forEach((year, index) => {
+  years.forEach((year, index) => {
     const previous = index > 0 ? rows[index - 1] : null;
-    if (year >= 2008) {
-      const offset = year - 2008;
-      const sum = (pick) => REGIONAL_SHEETS.reduce((total, sheet) => total + num(pick(regionalRows[sheet][offset])), 0);
+    if (year >= MIN_REGIONAL_YEAR) {
+      const yearRows = regionalByYear.get(year) || {};
+      const rowFor = (sheet) => yearRows[sheet] || { fisik: {}, moneter: {} };
+      const sum = (pick) => REGIONAL_SHEETS.reduce((total, sheet) => total + num(pick(rowFor(sheet))), 0);
       const fisik = {
         persediaanAwal: sum((row) => row.fisik.persediaanAwal),
         pertumbuhan: sum((row) => row.fisik.pertumbuhan),
@@ -385,8 +400,16 @@ function Panel({ icon, title, description, children }) {
 export default function HasilPengolahanNeraca({ user }) {
   const toast = useToast();
   const canEdit = canEditData(user);
+  const canManage = isAdmin(user);
   const [allRecords, setAllRecords] = React.useState([]);
   const recordsRef = React.useRef(allRecords);
+  const [sharedYears, setSharedYears] = React.useState([]);
+  const [addYearOpen, setAddYearOpen] = React.useState(false);
+  const [newYear, setNewYear] = React.useState("");
+  const [addingYear, setAddingYear] = React.useState(false);
+  const [deleteYearOpen, setDeleteYearOpen] = React.useState(false);
+  const [yearToDelete, setYearToDelete] = React.useState("");
+  const [deletingYear, setDeletingYear] = React.useState(false);
   const [activeSheet, setActiveSheet] = React.useState(SHEETS[0].name);
   const [selectedCell, setSelectedCell] = React.useState(null);
   const [showFullNumbers, setShowFullNumbers] = React.useState(false);
@@ -481,14 +504,22 @@ export default function HasilPengolahanNeraca({ user }) {
     let active = true;
     setLoading(true);
     setError("");
-    api
-      .getTimberHasil()
-      .then((response) => {
+    Promise.all([
+      api.getTimberHasil(),
+      api.neracaSpreadsheet().catch(() => ({ years: [] })),
+    ])
+      .then(([response, stateResponse]) => {
         if (!active) return;
         if (!Array.isArray(response.rows)) {
           throw new Error("Format data hasil Timber dari server tidak valid.");
         }
         setRecords(response.rows);
+        setSharedYears(
+          (Array.isArray(stateResponse.years) ? stateResponse.years : [])
+            .map(Number)
+            .filter((year) => Number.isInteger(year))
+            .sort((a, b) => a - b)
+        );
       })
       .catch((loadError) => {
         if (active) setError(loadError.message || "Gagal memuat hasil pengolahan Timber.");
@@ -500,6 +531,16 @@ export default function HasilPengolahanNeraca({ user }) {
       active = false;
     };
   }, [refreshKey, setRecords]);
+
+  const displayYears = React.useMemo(() => {
+    if (!sharedYears.length) return DEFAULT_DISPLAY_YEARS;
+    const years = sharedYears.filter((year) => year >= OPENING_STOCK_ENTRY_YEAR);
+    return years.length ? years : sharedYears;
+  }, [sharedYears]);
+  const maxDisplayYear =
+    displayYears[displayYears.length - 1] || DEFAULT_DISPLAY_YEARS[DEFAULT_DISPLAY_YEARS.length - 1];
+  const regionalYears = React.useMemo(() => yearRange(MIN_REGIONAL_YEAR, maxDisplayYear), [maxDisplayYear]);
+  const nationalYears = React.useMemo(() => yearRange(MIN_NATIONAL_YEAR, maxDisplayYear), [maxDisplayYear]);
 
   const sourceRecords = testMode ? testRecords : allRecords;
   const valuesBySheet = React.useMemo(() => {
@@ -516,14 +557,14 @@ export default function HasilPengolahanNeraca({ user }) {
   const regionalRows = React.useMemo(() => {
     const result = {};
     REGIONAL_SHEETS.forEach((sheet) => {
-      result[sheet] = calculateRegional(valuesBySheet.get(sheet) || new Map());
+      result[sheet] = calculateRegional(valuesBySheet.get(sheet) || new Map(), regionalYears);
     });
     return result;
-  }, [valuesBySheet]);
+  }, [valuesBySheet, regionalYears]);
 
   const nationalRows = React.useMemo(
-    () => calculateNational(valuesBySheet.get("Rekap") || new Map(), regionalRows),
-    [valuesBySheet, regionalRows]
+    () => calculateNational(valuesBySheet.get("Rekap") || new Map(), regionalRows, nationalYears),
+    [valuesBySheet, regionalRows, nationalYears]
   );
 
   const activeMeta = SHEETS.find((sheet) => sheet.name === activeSheet) || SHEETS[0];
@@ -533,10 +574,121 @@ export default function HasilPengolahanNeraca({ user }) {
       : activeMeta.kind === "recapRegional"
         ? regionalRows[activeMeta.source]
         : nationalRows;
-  const activeVisibleRows = activeRows.filter((row) => DISPLAY_YEARS.includes(row.year));
+  const activeVisibleRows = activeRows.filter((row) => displayYears.includes(row.year));
   const latest = activeVisibleRows[activeVisibleRows.length - 1];
   const dirtyCount = dirty.size;
   const selectCell = (cell) => setSelectedCell(cell);
+
+  const openAddYear = () => {
+    if (!canManage || testMode) return;
+    const lastYear = sharedYears.length
+      ? Math.max(...sharedYears)
+      : DEFAULT_DISPLAY_YEARS[DEFAULT_DISPLAY_YEARS.length - 1];
+    setNewYear(String(lastYear + 1));
+    setAddYearOpen(true);
+  };
+
+  const handleAddYear = async (event) => {
+    event.preventDefault();
+    if (!canManage || addingYear) return;
+    const year = Number(newYear);
+    if (!Number.isInteger(year) || year < 1990 || year > 2100) {
+      toast("Tahun harus berupa bilangan bulat antara 1990 dan 2100.", "error");
+      return;
+    }
+    await flushPending();
+    if (pendingSaves.current.size) {
+      toast("Simpan perubahan yang tertunda terlebih dahulu sebelum menambah tahun.", "error");
+      return;
+    }
+    setAddingYear(true);
+    try {
+      const response = await api.neracaAddYear(year);
+      const years = Array.isArray(response.years)
+        ? response.years.map(Number).filter(Number.isInteger).sort((a, b) => a - b)
+        : [...sharedYears, year].sort((a, b) => a - b);
+      const previousYear = [...years].reverse().find((value) => value < year);
+      const existingSheets = new Set(
+        recordsRef.current.filter((record) => Number(record.year) === year).map((record) => record.sheet)
+      );
+      const previousBySheet = new Map(
+        recordsRef.current
+          .filter((record) => Number(record.year) === previousYear)
+          .map((record) => [record.sheet, { ...EMPTY_VALUES, ...(record.values || {}) }])
+      );
+
+      let seedError = false;
+      try {
+        await Promise.all(
+          SHEETS.map(({ name }) =>
+            existingSheets.has(name)
+              ? Promise.resolve()
+              : api.saveTimberHasil(name, year, previousBySheet.get(name) || { ...EMPTY_VALUES })
+          )
+        );
+      } catch {
+        seedError = true;
+      }
+
+      setSharedYears(years);
+      setAddYearOpen(false);
+      setSelectedCell(null);
+      setRefreshKey((key) => key + 1);
+      if (seedError) {
+        toast(`Tahun ${year} ditambahkan, tetapi sebagian nilai awal gagal disalin.`, "error");
+      } else {
+        toast(`Tahun ${year} berhasil ditambahkan ke semua sheet dan tersinkron dengan halaman Input.`, "success");
+      }
+    } catch (err) {
+      toast(err.message || "Gagal menambahkan tahun baru.", "error");
+    } finally {
+      setAddingYear(false);
+    }
+  };
+
+  const openDeleteYear = () => {
+    if (!canManage || testMode || sharedYears.length <= 1) return;
+    setYearToDelete(String(Math.max(...sharedYears)));
+    setDeleteYearOpen(true);
+  };
+
+  const handleDeleteYear = async (event) => {
+    event.preventDefault();
+    if (!canManage || deletingYear) return;
+    const year = Number(yearToDelete);
+    if (!Number.isInteger(year) || !sharedYears.includes(year)) {
+      toast("Pilih tahun yang valid terlebih dahulu.", "error");
+      return;
+    }
+    if (!window.confirm(`Hapus tahun ${year} dari seluruh sheet? Nilai tahun tersebut akan dihapus permanen.`)) return;
+    await flushPending();
+    if (pendingSaves.current.size) {
+      toast("Simpan perubahan yang tertunda terlebih dahulu sebelum menghapus tahun.", "error");
+      return;
+    }
+    setDeletingYear(true);
+    try {
+      const response = await api.neracaDeleteYear(year);
+      const years = Array.isArray(response.years)
+        ? response.years.map(Number).filter(Number.isInteger).sort((a, b) => a - b)
+        : sharedYears.filter((value) => value !== year);
+      setSharedYears(years);
+      setRecords((previous) => previous.filter((record) => Number(record.year) !== year));
+      setSelectedCell(null);
+      setDeleteYearOpen(false);
+      setRefreshKey((key) => key + 1);
+      toast(`Tahun ${year} berhasil dihapus dari seluruh sheet dan hasil pengolahan.`, "success");
+    } catch (err) {
+      toast(
+        err.status === 404
+          ? "Endpoint hapus tahun belum tersedia. Restart server terlebih dahulu."
+          : err.message || "Gagal menghapus tahun.",
+        "error"
+      );
+    } finally {
+      setDeletingYear(false);
+    }
+  };
 
   const handleCellChange = (sheet, year, field, rawValue) => {
     const value = Number(rawValue);
@@ -888,16 +1040,16 @@ export default function HasilPengolahanNeraca({ user }) {
   const renderRecapRegional = () =>
     renderRecapTable(
       activeRows
-        .filter((row) => DISPLAY_YEARS.includes(row.year))
+        .filter((row) => displayYears.includes(row.year))
         .map((row) => ({ ...row, historical: false })),
-      DISPLAY_YEARS,
+      displayYears,
       false
     );
 
   const renderRecapNational = () =>
     renderRecapTable(
-      nationalRows.filter((row) => DISPLAY_YEARS.includes(row.year)),
-      DISPLAY_YEARS,
+      nationalRows.filter((row) => displayYears.includes(row.year)),
+      displayYears,
       true
     );
 
@@ -939,6 +1091,28 @@ export default function HasilPengolahanNeraca({ user }) {
                       ? "Menunggu simpan otomatis"
                       : "Tersimpan di database"}
             </span>
+            {canManage && !testMode && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={openAddYear}
+                disabled={loading || saving || addingYear}
+                title="Tambah tahun baru ke seluruh sheet dan sinkron dengan halaman Input"
+              >
+                <IconPlus size={14} /> {addingYear ? "Menambah..." : "Tambah Tahun"}
+              </button>
+            )}
+            {canManage && !testMode && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={openDeleteYear}
+                disabled={loading || saving || addingYear || deletingYear || sharedYears.length <= 1}
+                title="Hapus tahun dari seluruh sheet dan sinkron dengan halaman Input"
+              >
+                <IconTrash size={14} /> {deletingYear ? "Menghapus..." : "Hapus Tahun"}
+              </button>
+            )}
             {canEdit && (
               <button
                 type="button"
@@ -1044,7 +1218,7 @@ export default function HasilPengolahanNeraca({ user }) {
 
       <div className="ipn-dataset-bar hpn-toolbar">
         <span className="hpn-toolbar-note">
-          Sumber: <b>1. LK Kayu atau Timber (1).xlsx</b> — sheet {activeMeta.name} ({activeMeta.region}) — fokus 2020–2024
+          Sumber: <b>1. LK Kayu atau Timber (1).xlsx</b> — sheet {activeMeta.name} ({activeMeta.region}) — fokus {displayYears[0]}–{maxDisplayYear}
         </span>
         <span className="hpn-legend">
           <i className="legend-input" /> input manual
@@ -1103,6 +1277,79 @@ export default function HasilPengolahanNeraca({ user }) {
         renderRecapRegional()
       ) : (
         renderRecapNational()
+      )}
+
+      {addYearOpen && (
+        <Modal
+          title="Tambah Tahun Baru"
+          onClose={() => setAddYearOpen(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setAddYearOpen(false)}>
+                Batal
+              </button>
+              <button type="submit" form="hpn-add-year" className="btn btn-primary" disabled={addingYear}>
+                <IconPlus size={13} /> {addingYear ? "Menambah..." : "Tambahkan"}
+              </button>
+            </>
+          }
+        >
+          <form id="hpn-add-year" className="ipn-form" onSubmit={handleAddYear}>
+            <label htmlFor="hpn-new-year">Tahun Baru (Contoh: 2025)</label>
+            <input
+              id="hpn-new-year"
+              type="number"
+              className="ipn-input"
+              min="1990"
+              max="2100"
+              value={newYear}
+              onChange={(event) => setNewYear(event.target.value)}
+              required
+            />
+            <small>
+              Tahun baru dibuat di seluruh sheet LK Timber, diisi dari tahun sebelumnya, dan otomatis tersinkron dengan
+              halaman Input &amp; Pengolahan Neraca.
+            </small>
+          </form>
+        </Modal>
+      )}
+
+      {deleteYearOpen && (
+        <Modal
+          title="Hapus Tahun"
+          onClose={() => setDeleteYearOpen(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setDeleteYearOpen(false)}>
+                Batal
+              </button>
+              <button type="submit" form="hpn-delete-year" className="btn btn-danger" disabled={deletingYear}>
+                <IconTrash size={13} /> {deletingYear ? "Menghapus..." : "Hapus"}
+              </button>
+            </>
+          }
+        >
+          <form id="hpn-delete-year" className="ipn-form" onSubmit={handleDeleteYear}>
+            <label htmlFor="hpn-year-to-delete">Tahun yang dihapus</label>
+            <select
+              id="hpn-year-to-delete"
+              className="ipn-input"
+              value={yearToDelete}
+              onChange={(event) => setYearToDelete(event.target.value)}
+              required
+            >
+              {sharedYears.map((year) => (
+                <option key={year} value={year}>
+                  {year}
+                </option>
+              ))}
+            </select>
+            <small>
+              Tahun dan seluruh nilainya akan dihapus dari semua sheet LK Timber, hasil pengolahan, dan halaman Input &amp;
+              Pengolahan Neraca. Tindakan ini tidak dapat dibatalkan.
+            </small>
+          </form>
+        </Modal>
       )}
     </div>
   );

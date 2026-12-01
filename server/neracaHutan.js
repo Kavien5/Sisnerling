@@ -879,7 +879,7 @@ async function deleteDataset(id) {
   return s;
 }
 
-async function addYear(year) {
+async function addYear(year, beforeCommit) {
   const ds = activeDataset();
   const data = ds.data;
   let target = year === undefined || year === null ? "" : String(year).trim();
@@ -887,40 +887,109 @@ async function addYear(year) {
     const lastYear = parseInt(data.years[data.years.length - 1], 10);
     target = String(lastYear + 1);
   }
-  if (data.years.includes(target)) {
+  if (!/^\d+$/.test(target)) {
+    const err = new Error("Tahun harus berupa bilangan bulat.");
+    err.status = 400;
+    throw err;
+  }
+  const numericTarget = Number(target);
+  if (!Number.isInteger(numericTarget) || numericTarget < 1900 || numericTarget > 2100) {
+    const err = new Error("Tahun harus berupa bilangan bulat antara 1900 dan 2100.");
+    err.status = 400;
+    throw err;
+  }
+  if (data.years.some((value) => Number(value) === numericTarget)) {
     const err = new Error(`Tahun ${target} sudah ada di dalam tabel!`);
     err.status = 400;
     throw err;
   }
 
+  const sortedYears = [...data.years].sort((a, b) => Number(a) - Number(b));
+  const previousYear =
+    [...sortedYears].reverse().find((value) => Number(value) < numericTarget) || sortedYears[0] || null;
+
+  if (beforeCommit) await beforeCommit(target, previousYear);
+
   data.years.push(target);
-  data.years.sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  data.years.sort((a, b) => Number(a) - Number(b));
 
   REGIONAL_SHEETS.forEach((shName) => {
     const sh = data.sheets[shName];
     if (!sh) return;
     sh.years = [...data.years];
-    const prevYear = data.years[data.years.length - 2];
-    sh.physical.pertumbuhan[target] = sh.physical.pertumbuhan[prevYear] || 0;
-    sh.physical.penanaman[target] = sh.physical.penanaman[prevYear] || 0;
-    sh.physical.konversiKerusakan[target] = sh.physical.konversiKerusakan[prevYear] || 0;
-    sh.physical.penebangan[target] = sh.physical.penebangan[prevYear] || 0;
-    sh.rent.unitRent[target] = Math.round((sh.rent.unitRent[prevYear] || 100000) * 1.03);
+    PHYSICAL_INPUT_ROWS.concat(RENT_INPUT_ROWS).forEach(({ id }) => {
+      const section = id === "unitRent" ? sh.rent : sh.physical;
+      if (section && section[id]) section[id][target] = previousYear ? section[id][previousYear] || 0 : 0;
+    });
   });
 
   const dp = data.sheets["Data Penunjang"];
   if (dp && dp.records) {
     dp.years = [...data.years];
-    const prevYear = data.years[data.years.length - 2];
     dp.records.forEach((r) => {
-      r.values[target] = r.values[prevYear] || 0;
+      r.values[target] = previousYear ? r.values[previousYear] || 0 : 0;
     });
   }
 
   recalculateAll(data);
   ds.updatedAt = new Date().toISOString();
   await save();
-  return data;
+  return { data, target, previousYear };
+}
+
+async function removeYear(year, beforeCommit) {
+  const ds = activeDataset();
+  const data = ds.data;
+  const target = year === undefined || year === null ? "" : String(year).trim();
+  if (!/^\d+$/.test(target)) {
+    const err = new Error("Tahun harus berupa bilangan bulat.");
+    err.status = 400;
+    throw err;
+  }
+  const numericTarget = Number(target);
+  if (!Number.isInteger(numericTarget) || numericTarget < 1900 || numericTarget > 2100) {
+    const err = new Error("Tahun harus berupa bilangan bulat antara 1900 dan 2100.");
+    err.status = 400;
+    throw err;
+  }
+  const matched = data.years.find((value) => Number(value) === numericTarget);
+  if (!matched) {
+    const err = new Error(`Tahun ${target} tidak ditemukan di dalam tabel!`);
+    err.status = 404;
+    throw err;
+  }
+  if (data.years.length <= 1) {
+    const err = new Error("Tidak dapat menghapus satu-satunya tahun yang tersedia.");
+    err.status = 400;
+    throw err;
+  }
+
+  if (beforeCommit) await beforeCommit(numericTarget);
+
+  data.years = data.years.filter((value) => Number(value) !== numericTarget);
+  Object.values(data.sheets || {}).forEach((sh) => {
+    if (!sh || typeof sh !== "object") return;
+    if (Array.isArray(sh.years)) sh.years = sh.years.filter((value) => Number(value) !== numericTarget);
+    ["physical", "rent", "monetary"].forEach((section) => {
+      Object.values(sh[section] || {}).forEach((row) => {
+        if (!row || typeof row !== "object") return;
+        delete row[matched];
+        delete row[String(numericTarget)];
+      });
+    });
+    if (Array.isArray(sh.records)) {
+      sh.records.forEach((record) => {
+        if (!record || !record.values) return;
+        delete record.values[matched];
+        delete record.values[String(numericTarget)];
+      });
+    }
+  });
+
+  recalculateAll(data);
+  ds.updatedAt = new Date().toISOString();
+  await save();
+  return { data, target: matched };
 }
 
 async function updateCell({ datasetId, sheet, section, row, year, value }) {
@@ -1696,6 +1765,18 @@ function createNeracaRouter({ onChange } = {}) {
     return result;
   };
 
+  router.get("/timber/years", async (_req, res) => {
+    try {
+      const years = activeDataset()
+        .data.years.map(Number)
+        .filter((year) => Number.isInteger(year))
+        .sort((a, b) => a - b);
+      res.json({ years });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
   router.get("/timber/hasil", async (_req, res) => {
     try {
       const [rows] = await pool.query(
@@ -2047,19 +2128,69 @@ function createNeracaRouter({ onChange } = {}) {
     }
   });
 
+  const seedTimberHasilYear = async (req, target) => {
+    const [sourceRows] = await pool.query(
+      `SELECT sheet, tahun, nilai
+       FROM hasil_pengolahan_timber
+       WHERE tahun < ?
+       ORDER BY tahun DESC`,
+      [Number(target)]
+    );
+    const sourceBySheet = new Map();
+    sourceRows.forEach((row) => {
+      if (!sourceBySheet.has(row.sheet)) sourceBySheet.set(row.sheet, row.nilai);
+    });
+
+    for (const sheet of TIMBER_SHEETS) {
+      const values = parseTimberValues(sourceBySheet.get(sheet));
+      await pool.query(
+        `INSERT IGNORE INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
+         VALUES (?, ?, ?, ?)`,
+        [sheet, Number(target), JSON.stringify(values), req.user.id]
+      );
+    }
+  };
+
   router.post("/tahun", requireRole("admin"), async (req, res) => {
     try {
-      const data = await addYear(req.body ? req.body.year : undefined);
+      const { data, target } = await addYear(
+        req.body ? req.body.year : undefined,
+        (newYear) => seedTimberHasilYear(req, newYear)
+      );
       notifyChange("year");
-      await logActivity(req, "update", `Menambahkan tahun ${data.years[data.years.length - 1]} pada Input & Pengolahan Neraca Hutan`);
+      await logActivity(req, "update", `Menambahkan tahun ${target} pada Input & Pengolahan Neraca Hutan dan LK Timber`);
       res.json({
-        message: `Tahun ${data.years[data.years.length - 1]} berhasil ditambahkan ke seluruh tabel!`,
+        message: `Tahun ${target} berhasil ditambahkan ke seluruh sheet dan tersinkron dengan hasil pengolahan!`,
         ...neracaResponse(),
+        years: data.years.map(Number).filter(Number.isInteger).sort((a, b) => a - b),
       });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
     }
   });
+
+  const clearTimberHasilYear = async (year) => {
+    await pool.query("DELETE FROM hasil_pengolahan_timber WHERE tahun = ?", [Number(year)]);
+  };
+
+  const handleRemoveYearRoute = async (req, res) => {
+    try {
+      const rawYear = req.params.year !== undefined ? req.params.year : req.body && req.body.year;
+      const { data, target } = await removeYear(rawYear, (yearToDelete) => clearTimberHasilYear(yearToDelete));
+      notifyChange("year");
+      await logActivity(req, "delete", `Menghapus tahun ${target} dari Input & Pengolahan Neraca Hutan dan LK Timber`);
+      res.json({
+        message: `Tahun ${target} berhasil dihapus dari seluruh sheet dan hasil pengolahan!`,
+        ...neracaResponse(),
+        years: data.years.map(Number).filter(Number.isInteger).sort((a, b) => a - b),
+      });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  };
+
+  router.delete("/tahun/:year", requireRole("admin"), handleRemoveYearRoute);
+  router.post("/tahun/hapus", requireRole("admin"), handleRemoveYearRoute);
 
   router.post("/reset", requireRole("admin"), async (req, res) => {
     await resetData();

@@ -276,6 +276,19 @@ export const api = {
     request("/api/neraca/cell", { method: "POST", body: JSON.stringify(body) }),
   neracaAddYear: (year) =>
     request("/api/neraca/tahun", { method: "POST", body: JSON.stringify({ year }) }),
+  neracaDeleteYear: async (year) => {
+    try {
+      return await request(`/api/neraca/tahun/${encodeURIComponent(year)}`, { method: "DELETE" });
+    } catch (err) {
+      if (err.status === 404 || err.status === 405) {
+        return request("/api/neraca/tahun/hapus", {
+          method: "POST",
+          body: JSON.stringify({ year }),
+        });
+      }
+      throw err;
+    }
+  },
   neracaReset: () => request("/api/neraca/reset", { method: "POST", body: "{}" }),
   neracaExportCsvUrl: (sheet = "Indonesia") =>
     `/api/neraca/export/csv?sheet=${encodeURIComponent(sheet)}`,
