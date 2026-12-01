@@ -140,15 +140,6 @@ function calculateRegional(valuesByYear) {
           stokAkhir: 0,
           unitRent: 0,
         };
-    moneter.cek = round(
-      moneter.persediaanAwal +
-        moneter.pertumbuhan +
-        moneter.penanaman -
-        moneter.konversiKerusakan -
-        moneter.penebangan +
-        moneter.revaluasi -
-        moneter.stokAkhir
-    );
     rows.push({
       year,
       values,
@@ -729,7 +720,6 @@ export default function HasilPengolahanNeraca({ user }) {
               {MONETARY_FORMULA_COLUMNS.map((column) => (
                 <th key={column.key}>{column.label}</th>
               ))}
-              <th>Cek</th>
             </tr>
           </thead>
           <tbody>
@@ -747,14 +737,6 @@ export default function HasilPengolahanNeraca({ user }) {
                     showFullNumbers={showFullNumbers}
                   />
                 ))}
-                <FormulaCell
-                  value={row.moneter.cek}
-                  cellId={`moneter:${row.year}:cek`}
-                  cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | Cek`}
-                  selectedCellId={selectedCell?.id}
-                  onSelectCell={selectCell}
-                  showFullNumbers={showFullNumbers}
-                />
               </tr>
             ))}
           </tbody>
