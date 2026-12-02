@@ -50,6 +50,7 @@ const MODULE_LABELS = {
   system: "Sistem",
   collab: "Spreadsheet",
   neraca: "Input & Pengolahan Neraca",
+  timber: "Hasil Pengolahan Timber",
   audit: "Audit Log",
 };
 

@@ -2,7 +2,13 @@ const express = require("express");
 const { pool } = require("./db");
 const { requireRole } = require("./auth");
 const { normalizeJson, logAudit } = require("./auditLog");
-const { readNeracaCellValues, applyNeracaCellValues } = require("./neracaHutan");
+const {
+  readNeracaCellValues,
+  applyNeracaCellValues,
+  readTimberCellValues,
+  applyTimberCellValues,
+  timberCellKey,
+} = require("./neracaHutan");
 const { emitNeracaUpdate } = require("./realtime");
 
 const router = express.Router();
@@ -411,7 +417,7 @@ router.get("/logs/:id/restore-preview", requireRole("admin"), async (req, res, n
     let canRestore = true;
 
     // --- Kasus 1: Modul Data (data_barang) ---
-    if (log.module === "data" || log.record_id && (log.action === "edit" || log.action === "update" || log.action === "delete" || log.action === "create")) {
+    if (log.module === "data" || (log.module !== "timber" && log.module !== "neraca" && log.record_id && (log.action === "edit" || log.action === "update" || log.action === "delete" || log.action === "create"))) {
       const recordId = log.record_id;
       if (log.action === "edit" || log.action === "update") {
         const [[curr]] = await pool.query("SELECT * FROM data_barang WHERE id = ?", [recordId]);
@@ -590,6 +596,41 @@ router.get("/logs/:id/restore-preview", requireRole("admin"), async (req, res, n
         conflictReason = err.message;
       }
     }
+    // --- Kasus 5: Hasil Pengolahan Timber ---
+    else if (log.module === "timber" && Array.isArray(oldData.timberCells) && oldData.timberCells.length) {
+      try {
+        const currentCells = await readTimberCellValues(oldData.timberCells);
+        const restoreValues = new Map(oldData.timberCells.map((cell) => [timberCellKey(cell), cell.value]));
+        const expectedCells = new Map(
+          (Array.isArray(newData.timberCells) ? newData.timberCells : []).map((cell) => [
+            timberCellKey(cell),
+            cell.value,
+          ])
+        );
+        targetSummary = `Hasil Pengolahan Timber (${oldData.timberCells.length} nilai)`;
+        currentCells.forEach((cell) => {
+          const key = timberCellKey(cell);
+          const expected = expectedCells.get(key);
+          const conflict = expected !== undefined && String(cell.value) !== String(expected);
+          if (conflict) hasConflict = true;
+          const restoreValue = restoreValues.get(key);
+          diffRows.push({
+            field: `${cell.sheet} / ${cell.year} / ${cell.field}`,
+            selection_key: key,
+            current: cell.value,
+            restore: restoreValue,
+            conflict,
+            changed: String(cell.value) !== String(restoreValue),
+          });
+        });
+        if (hasConflict) {
+          conflictReason = "Nilai Timber telah berubah setelah log ini dibuat. Restore akan mengembalikan hanya nilai dalam log ini.";
+        }
+      } catch (err) {
+        canRestore = false;
+        conflictReason = err.message;
+      }
+    }
     // --- Kasus Umum / Fallback ---
     else {
       targetSummary = `Objek modul ${log.module} #${log.record_id || log.id}`;
@@ -661,7 +702,7 @@ router.post("/logs/:id/restore", requireRole("admin"), async (req, res, next) =>
     let postRestoreState = null;
 
     // 1. Restore data_barang (edit/update, delete, atau undo-create)
-    if (log.module === "data" || (log.record_id && (log.action === "edit" || log.action === "update" || log.action === "delete" || log.action === "create"))) {
+    if (log.module === "data" || (log.module !== "timber" && log.module !== "neraca" && log.record_id && (log.action === "edit" || log.action === "update" || log.action === "delete" || log.action === "create"))) {
       targetType = "data_barang";
       targetId = log.record_id;
 
@@ -808,6 +849,20 @@ router.post("/logs/:id/restore", requireRole("admin"), async (req, res, next) =>
       preRestoreState = { cells: await applyNeracaCellValues(cellsToRestore) };
       postRestoreState = { cells: cellsToRestore };
       restoredDescription = `Memulihkan ${cellsToRestore.length} dari ${oldData.cells.length} nilai neraca ke kondisi sebelum aktivitas #${log.id}`;
+    }
+    // 5. Restore Hasil Pengolahan Timber
+    else if (log.module === "timber" && Array.isArray(oldData.timberCells) && oldData.timberCells.length) {
+      targetType = "timber_cells";
+      targetId = log.record_id;
+      const cellsToRestore = selectedFields
+        ? oldData.timberCells.filter((cell) => selectedFields.has(timberCellKey(cell)))
+        : oldData.timberCells;
+      if (!cellsToRestore.length || (selectedFields && selectedFields.size !== cellsToRestore.length)) {
+        throw badRestoreSelection("Pilihan sel Timber tidak valid atau tidak berisi perubahan yang dapat dipulihkan.");
+      }
+      preRestoreState = { timberCells: await applyTimberCellValues(cellsToRestore, req.user.id) };
+      postRestoreState = { timberCells: cellsToRestore };
+      restoredDescription = `Memulihkan ${cellsToRestore.length} dari ${oldData.timberCells.length} nilai Timber ke kondisi sebelum aktivitas #${log.id}`;
     }
     // 4. Undoing a Previous Restore (Redo capability)
     else if (log.action === "restore") {

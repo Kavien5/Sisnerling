@@ -1848,18 +1848,37 @@ function createNeracaRouter({ onChange } = {}) {
         throw err;
       }
 
+      const [[existing]] = await pool.query(
+        "SELECT nilai FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ? LIMIT 1",
+        [sheet, year]
+      );
+      const oldValues = parseTimberValues(existing ? existing.nilai : undefined);
+      const changedFields = TIMBER_INPUT_FIELDS.filter(
+        (field) => String(oldValues[field]) !== String(values[field])
+      );
+
       await pool.query(
         `INSERT INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
          VALUES (?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), updated_by = VALUES(updated_by)`,
         [sheet, year, JSON.stringify(values), req.user.id]
       );
-      await logActivity(
-        req,
-        "update",
-        `Menyimpan hasil pengolahan Timber sheet ${sheet} tahun ${year}`,
-        `${sheet}:${year}`
-      );
+
+      if (changedFields.length) {
+        const oldCells = changedFields.map((field) => ({ sheet, year, field, value: oldValues[field] }));
+        const newCells = changedFields.map((field) => ({ sheet, year, field, value: values[field] }));
+        await logAudit({
+          userId: req.user.id,
+          action: "edit",
+          module: "timber",
+          description: `Mengubah ${changedFields.length} nilai LK Timber (${sheet} ${year})`,
+          recordId: `${sheet}:${year}`,
+          oldData: { timberCells: oldCells },
+          newData: { timberCells: newCells },
+          req,
+        });
+      }
+
       const [[saved]] = await pool.query(
         "SELECT updated_at FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ?",
         [sheet, year]
@@ -1884,21 +1903,32 @@ function createNeracaRouter({ onChange } = {}) {
         err.status = 400;
         throw err;
       }
-      const [result] = await pool.query(
-        "DELETE FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ?",
+      const [[existing]] = await pool.query(
+        "SELECT nilai FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ? LIMIT 1",
         [sheet, year]
       );
-      if (!result.affectedRows) {
+      if (!existing) {
         const err = new Error("Data hasil pengolahan Timber tidak ditemukan.");
         err.status = 404;
         throw err;
       }
-      await logActivity(
-        req,
-        "delete",
-        `Menghapus hasil pengolahan Timber sheet ${sheet} tahun ${year}`,
-        `${sheet}:${year}`
+      const oldValues = parseTimberValues(existing.nilai);
+      await pool.query(
+        "DELETE FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ?",
+        [sheet, year]
       );
+      const oldCells = TIMBER_INPUT_FIELDS.map((field) => ({ sheet, year, field, value: oldValues[field] }));
+      const newCells = TIMBER_INPUT_FIELDS.map((field) => ({ sheet, year, field, value: 0 }));
+      await logAudit({
+        userId: req.user.id,
+        action: "delete",
+        module: "timber",
+        description: `Menghapus hasil pengolahan Timber sheet ${sheet} tahun ${year}`,
+        recordId: `${sheet}:${year}`,
+        oldData: { timberCells: oldCells },
+        newData: { timberCells: newCells },
+        req,
+      });
       res.json({ ok: true, sheet, year });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
@@ -2332,6 +2362,100 @@ function createNeracaRouter({ onChange } = {}) {
   return router;
 }
 
+
+function parseTimberSnapshotValues(raw) {
+  let values = raw;
+  if (typeof values === "string") {
+    try {
+      values = JSON.parse(values);
+    } catch {
+      values = {};
+    }
+  }
+  const result = {};
+  TIMBER_INPUT_FIELDS.forEach((field) => {
+    const numeric = Number(values && values[field]);
+    result[field] = Number.isFinite(numeric) ? numeric : 0;
+  });
+  return result;
+}
+
+function timberCellKey(cell) {
+  return String(cell.sheet || "") + "::" + Number(cell.year) + "::" + String(cell.field || "");
+}
+
+async function readTimberCellValues(cells) {
+  if (!Array.isArray(cells) || !cells.length) {
+    const err = new Error("Snapshot perubahan LK Timber tidak valid.");
+    err.status = 400;
+    throw err;
+  }
+  const groups = new Map();
+  cells.forEach((cell) => {
+    const sheet = String(cell.sheet || "");
+    const year = Number(cell.year);
+    const field = String(cell.field || "");
+    if (!TIMBER_SHEETS.includes(sheet) || !Number.isInteger(year) || !TIMBER_INPUT_FIELDS.includes(field)) {
+      const err = new Error("Sel LK Timber yang akan dipulihkan tidak valid.");
+      err.status = 400;
+      throw err;
+    }
+    const key = sheet + "::" + year;
+    if (!groups.has(key)) groups.set(key, { sheet, year, fields: new Set() });
+    groups.get(key).fields.add(field);
+  });
+  const current = [];
+  for (const group of groups.values()) {
+    const [[row]] = await pool.query(
+      "SELECT nilai FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ? LIMIT 1",
+      [group.sheet, group.year]
+    );
+    const values = parseTimberSnapshotValues(row ? row.nilai : undefined);
+    group.fields.forEach((field) => {
+      current.push({ sheet: group.sheet, year: group.year, field, value: values[field] ?? 0 });
+    });
+  }
+  return current;
+}
+
+async function applyTimberCellValues(cells, actorId = null) {
+  const current = await readTimberCellValues(cells);
+  const groups = new Map();
+  cells.forEach((cell) => {
+    const sheet = String(cell.sheet || "");
+    const year = Number(cell.year);
+    const field = String(cell.field || "");
+    const value = Number(cell.value);
+    if (!Number.isFinite(value)) {
+      const err = new Error("Nilai pada snapshot LK Timber tidak valid.");
+      err.status = 400;
+      throw err;
+    }
+    if ((field === "bondRate" || field === "gos") && value < 0) {
+      const err = new Error("Discount rate dan GOS per unit tidak boleh negatif.");
+      err.status = 400;
+      throw err;
+    }
+    const key = sheet + "::" + year;
+    if (!groups.has(key)) groups.set(key, { sheet, year, values: new Map() });
+    groups.get(key).values.set(field, value);
+  });
+  for (const group of groups.values()) {
+    const [[existing]] = await pool.query(
+      "SELECT nilai FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ? LIMIT 1",
+      [group.sheet, group.year]
+    );
+    const values = parseTimberSnapshotValues(existing ? existing.nilai : undefined);
+    group.values.forEach((value, field) => { values[field] = value; });
+    await pool.query(
+      `INSERT INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), updated_by = VALUES(updated_by)`,
+      [group.sheet, group.year, JSON.stringify(values), actorId]
+    );
+  }
+  return current;
+}
 module.exports = {
   createNeracaRouter,
   initNeracaState,
@@ -2341,6 +2465,9 @@ module.exports = {
   createDatasetFromImport,
   readNeracaCellValues,
   applyNeracaCellValues,
+  readTimberCellValues,
+  applyTimberCellValues,
+  timberCellKey,
   classifyOriginalRow,
   classifyColumnLabel,
   matchPenunjangRecord,
