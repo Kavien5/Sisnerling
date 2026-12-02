@@ -428,6 +428,9 @@ export default function InputPengolahanNeraca() {
   const [manualSaving, setManualSaving] = React.useState(false);
   const [addYearOpen, setAddYearOpen] = React.useState(false);
   const [newYear, setNewYear] = React.useState("");
+  const [deleteYearOpen, setDeleteYearOpen] = React.useState(false);
+  const [yearToDelete, setYearToDelete] = React.useState("");
+  const [deletingYear, setDeletingYear] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
   const [includeHidden, setIncludeHidden] = React.useState(
@@ -444,6 +447,11 @@ export default function InputPengolahanNeraca() {
     !selectedTask ||
     selectedTask.status === "in_progress"
   );
+  const availableYears = Array.isArray(data?.years)
+    ? data.years.map(Number).filter(Number.isInteger)
+    : [];
+  const latestYear = availableYears.length ? Math.max(...availableYears) : null;
+  const nextYear = latestYear === null ? null : latestYear + 1;
 
   React.useEffect(() => {
     statusRef.current = status;
@@ -935,8 +943,7 @@ export default function InputPengolahanNeraca() {
 
   const openAddYear = () => {
     if (!canManage) return;
-    const lastYear = parseInt(data.years[data.years.length - 1], 10);
-    setNewYear(String(lastYear + 1));
+    setNewYear(nextYear === null ? "" : String(nextYear));
     setAddYearOpen(true);
   };
 
@@ -945,6 +952,18 @@ export default function InputPengolahanNeraca() {
     if (!canManage) return;
     const year = String(newYear).trim();
     if (!year) return;
+    const numericYear = Number(year);
+    if (!Number.isInteger(numericYear) || numericYear < 1990 || numericYear > 2100) {
+      toast("Tahun harus berupa bilangan bulat antara 1990 dan 2100.", "error");
+      return;
+    }
+    if (latestYear !== null && numericYear !== latestYear + 1) {
+      toast(
+        `Tahun harus berurutan. Tahun terakhir adalah ${latestYear}, jadi tahun berikutnya harus ${latestYear + 1}.`,
+        "error"
+      );
+      return;
+    }
     if (!(await flushCurrentDatasetChanges())) return;
     try {
       const res = await api.neracaAddYear(year);
@@ -953,6 +972,38 @@ export default function InputPengolahanNeraca() {
       toast(`Kolom tahun ${year} berhasil ditambahkan`, "success");
     } catch (err) {
       toast(err.message, "error");
+    }
+  };
+
+  const openDeleteYear = () => {
+    if (!canManage) return;
+    const years = Array.isArray(data?.years) ? data.years.map(String) : [];
+    if (!years.length) return;
+    setYearToDelete(years[years.length - 1]);
+    setDeleteYearOpen(true);
+  };
+
+  const handleDeleteYear = async (e) => {
+    e.preventDefault();
+    if (!canManage || deletingYear) return;
+    const year = String(yearToDelete).trim();
+    const years = Array.isArray(data?.years) ? data.years.map(String) : [];
+    if (!year || !years.includes(year)) {
+      toast("Pilih tahun yang valid terlebih dahulu.", "error");
+      return;
+    }
+    if (!window.confirm(`Hapus tahun ${year} dari seluruh sheet? Nilai tahun tersebut akan dihapus permanen.`)) return;
+    if (!(await flushCurrentDatasetChanges())) return;
+    setDeletingYear(true);
+    try {
+      const res = await api.neracaDeleteYear(year);
+      setData(res);
+      setDeleteYearOpen(false);
+      toast(`Tahun ${year} berhasil dihapus dari seluruh sheet.`, "success");
+    } catch (err) {
+      toast(err.message || "Gagal menghapus tahun.", "error");
+    } finally {
+      setDeletingYear(false);
     }
   };
 
@@ -1548,8 +1599,16 @@ export default function InputPengolahanNeraca() {
             )}
             {canManage && (
               <div className="ipn-primary-actions">
-                <button className="btn btn-primary" onClick={openAddYear} disabled={importing} title="Tambah kolom periode tahun baru">
+                <button className="btn btn-primary" onClick={openAddYear} disabled={importing || deletingYear} title="Tambah kolom periode tahun baru">
                   <IconPlus size={14} /> Tambah Tahun
+                </button>
+                <button
+                  className="btn btn-danger"
+                  onClick={openDeleteYear}
+                  disabled={importing || deletingYear || !data?.years || data.years.length <= 1}
+                  title="Hapus tahun dari seluruh sheet dan hasil pengolahan"
+                >
+                  <IconTrash size={14} /> {deletingYear ? "Menghapus..." : "Hapus Tahun"}
                 </button>
               </div>
             )}
@@ -2050,18 +2109,59 @@ export default function InputPengolahanNeraca() {
           }
         >
           <form id="ipn-add-year" className="ipn-form" onSubmit={handleAddYear}>
-            <label htmlFor="ipn-new-year">Tahun Baru (Contoh: 2025)</label>
+            <label htmlFor="ipn-new-year">Tahun Baru (harus berurutan)</label>
             <input
               id="ipn-new-year"
               type="number"
               className="ipn-input"
-              min="1990"
-              max="2100"
+              min={nextYear === null ? 1990 : nextYear}
+              max={nextYear === null ? 2100 : nextYear}
               value={newYear}
               onChange={(e) => setNewYear(e.target.value)}
               required
             />
-            <small>Kolom tahun baru otomatis ditambahkan ke seluruh tabel dan rumus estimasi langsung aktif.</small>
+            <small>
+              Kolom tahun baru otomatis ditambahkan ke seluruh tabel dan rumus estimasi langsung aktif.
+              {nextYear !== null && ` Tahun berikutnya harus ${nextYear}.`}
+            </small>
+          </form>
+        </Modal>
+      )}
+
+      {deleteYearOpen && (
+        <Modal
+          title="Hapus Tahun"
+          onClose={() => setDeleteYearOpen(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setDeleteYearOpen(false)}>
+                Batal
+              </button>
+              <button type="submit" form="ipn-delete-year" className="btn btn-danger" disabled={deletingYear}>
+                <IconTrash size={13} /> {deletingYear ? "Menghapus..." : "Hapus"}
+              </button>
+            </>
+          }
+        >
+          <form id="ipn-delete-year" className="ipn-form" onSubmit={handleDeleteYear}>
+            <label htmlFor="ipn-year-to-delete">Tahun yang dihapus</label>
+            <select
+              id="ipn-year-to-delete"
+              className="ipn-input"
+              value={yearToDelete}
+              onChange={(e) => setYearToDelete(e.target.value)}
+              required
+            >
+              {(data?.years || []).map((year) => (
+                <option key={year} value={year}>
+                  {year}
+                </option>
+              ))}
+            </select>
+            <small>
+              Tahun dan seluruh nilainya akan dihapus dari semua sheet LK Timber, hasil pengolahan, dan halaman Input &amp;
+              Pengolahan Neraca. Tindakan ini tidak dapat dibatalkan.
+            </small>
           </form>
         </Modal>
       )}

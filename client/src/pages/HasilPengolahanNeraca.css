@@ -508,6 +508,7 @@
   color: var(--text-main);
   font: inherit;
   font-variant-numeric: tabular-nums;
+  min-width: 0;
   outline: none;
   padding: 0.45rem 0.55rem;
   text-align: right;
@@ -557,7 +558,15 @@
   transform: translateY(-50%);
 }
 
-.hpn-root .timber-grid.show-full-numbers,
+.hpn-root .timber-grid.show-full-numbers {
+  table-layout: auto;
+  width: max-content;
+}
+
+.hpn-root .timber-grid.show-full-numbers thead th {
+  white-space: normal;
+}
+
 .hpn-root .recap-grid.show-full-numbers {
   table-layout: auto;
   width: max-content;

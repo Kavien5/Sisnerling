@@ -80,6 +80,11 @@ function formatNumber(value, decimals = 2) {
     : "—";
 }
 
+function formatFullNumber(value) {
+  const numeric = num(value);
+  return String(Number(numeric.toPrecision(15)));
+}
+
 function discountFactor(rate, years) {
   if (!Number.isFinite(years) || years <= 0) return 0;
   if (rate === 0) return 1;
@@ -307,9 +312,11 @@ function InputCell({
   showFullNumbers = false,
 }) {
   const [focused, setFocused] = React.useState(false);
+  const [draft, setDraft] = React.useState("");
   const isSelected = Boolean(cellId && selectedCellId === cellId);
-  const fullValueLength = Math.max(String(value).length, 4);
-  const selectCell = (selectedValue = value) => {
+  const safeValue = Number.isFinite(Number(value)) ? Number(value) : 0;
+  const fullValue = formatFullNumber(safeValue);
+  const selectCell = (selectedValue = safeValue) => {
     if (cellId) onSelectCell?.({ id: cellId, label: cellLabel, value: selectedValue, isFormula: false });
   };
   if (!editable) {
@@ -319,10 +326,29 @@ function InputCell({
         title={title}
         onClick={() => selectCell()}
       >
-        {showFullNumbers ? String(value) : formatNumber(value, decimals)}
+        {showFullNumbers ? fullValue : formatNumber(safeValue, decimals)}
       </td>
     );
   }
+  const displayValue = focused
+    ? draft
+    : showFullNumbers
+      ? fullValue
+      : safeValue === 0
+        ? ""
+        : safeValue.toFixed(decimals);
+  const fullValueLength = Math.max(String(displayValue).length, 4);
+  const commitDraft = (raw) => {
+    if (raw === "" || raw === "-" || raw === "." || raw === "-.") {
+      onChange(0);
+      selectCell(0);
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return;
+    onChange(parsed);
+    selectCell(parsed);
+  };
   return (
     <td
       className={`cell-input${isSelected ? " cell-selected" : ""}`}
@@ -333,25 +359,21 @@ function InputCell({
         type="number"
         step="any"
         size={showFullNumbers ? fullValueLength : undefined}
-        style={showFullNumbers ? { width: `${fullValueLength + 1}ch` } : undefined}
-        value={
-          showFullNumbers
-            ? String(value)
-            : value === 0
-              ? ""
-              : focused
-                ? String(value)
-                : num(value).toFixed(decimals)
-        }
-        onFocus={() => {
+        style={showFullNumbers ? { width: `calc(${fullValueLength}ch + 2rem)` } : undefined}
+        value={displayValue}
+        onFocus={(event) => {
           setFocused(true);
+          setDraft(
+            safeValue === 0 ? "" : showFullNumbers ? fullValue : safeValue.toFixed(decimals)
+          );
+          event.target.select();
           selectCell();
         }}
         onBlur={() => setFocused(false)}
         onChange={(event) => {
-          const nextValue = event.target.value === "" ? 0 : Number(event.target.value);
-          onChange(nextValue);
-          selectCell(nextValue);
+          const raw = event.target.value;
+          setDraft(raw);
+          commitDraft(raw);
         }}
       />
     </td>
@@ -380,7 +402,8 @@ function FormulaCell({
       onFocus={selectCell}
       tabIndex={0}
     >
-      {showFullNumbers ? String(value) : formatNumber(value, decimals)} <span className="fx-tag">fx</span>
+      {showFullNumbers ? formatFullNumber(value) : formatNumber(value, decimals)}{" "}
+      <span className="fx-tag">fx</span>
     </td>
   );
 }
@@ -413,6 +436,8 @@ export default function HasilPengolahanNeraca({ user }) {
   const [deleteYearOpen, setDeleteYearOpen] = React.useState(false);
   const [yearToDelete, setYearToDelete] = React.useState("");
   const [deletingYear, setDeletingYear] = React.useState(false);
+  const latestSharedYear = sharedYears.length ? Math.max(...sharedYears) : null;
+  const nextSharedYear = latestSharedYear === null ? null : latestSharedYear + 1;
   const [activeSheet, setActiveSheet] = React.useState(SHEETS[0].name);
   const [selectedCell, setSelectedCell] = React.useState(null);
   const [showFullNumbers, setShowFullNumbers] = React.useState(false);
@@ -597,6 +622,13 @@ export default function HasilPengolahanNeraca({ user }) {
     const year = Number(newYear);
     if (!Number.isInteger(year) || year < 1990 || year > 2100) {
       toast("Tahun harus berupa bilangan bulat antara 1990 dan 2100.", "error");
+      return;
+    }
+    if (latestSharedYear !== null && year !== latestSharedYear + 1) {
+      toast(
+        `Tahun harus berurutan. Tahun terakhir adalah ${latestSharedYear}, jadi tahun berikutnya harus ${latestSharedYear + 1}.`,
+        "error"
+      );
       return;
     }
     await flushPending();
@@ -1298,13 +1330,13 @@ export default function HasilPengolahanNeraca({ user }) {
           }
         >
           <form id="hpn-add-year" className="ipn-form" onSubmit={handleAddYear}>
-            <label htmlFor="hpn-new-year">Tahun Baru (Contoh: 2025)</label>
+            <label htmlFor="hpn-new-year">Tahun Baru (harus berurutan)</label>
             <input
               id="hpn-new-year"
               type="number"
               className="ipn-input"
-              min="1990"
-              max="2100"
+              min={nextSharedYear === null ? 1990 : nextSharedYear}
+              max={nextSharedYear === null ? 2100 : nextSharedYear}
               value={newYear}
               onChange={(event) => setNewYear(event.target.value)}
               required
@@ -1312,6 +1344,7 @@ export default function HasilPengolahanNeraca({ user }) {
             <small>
               Tahun baru dibuat di seluruh sheet LK Timber, diisi dari tahun sebelumnya, dan otomatis tersinkron dengan
               halaman Input &amp; Pengolahan Neraca.
+              {nextSharedYear !== null && ` Tahun berikutnya harus ${nextSharedYear}.`}
             </small>
           </form>
         </Modal>

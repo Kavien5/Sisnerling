@@ -905,6 +905,14 @@ async function addYear(year, beforeCommit) {
   }
 
   const sortedYears = [...data.years].sort((a, b) => Number(a) - Number(b));
+  const latestYear = sortedYears.length ? Number(sortedYears[sortedYears.length - 1]) : null;
+  if (latestYear !== null && numericTarget !== latestYear + 1) {
+    const err = new Error(
+      `Tahun harus berurutan. Tahun terakhir adalah ${latestYear}, jadi tahun berikutnya harus ${latestYear + 1}.`
+    );
+    err.status = 400;
+    throw err;
+  }
   const previousYear =
     [...sortedYears].reverse().find((value) => Number(value) < numericTarget) || sortedYears[0] || null;
 
