@@ -557,6 +557,17 @@
   transform: translateY(-50%);
 }
 
+.hpn-root .timber-grid.show-full-numbers,
+.hpn-root .recap-grid.show-full-numbers {
+  table-layout: auto;
+  width: max-content;
+}
+
+.hpn-root .timber-grid.show-full-numbers td,
+.hpn-root .recap-grid.show-full-numbers td {
+  white-space: nowrap;
+}
+
 @media (max-width: 720px) {
   .hpn-root .hpn-header-actions {
     flex-wrap: wrap;

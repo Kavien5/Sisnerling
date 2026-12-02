@@ -308,6 +308,7 @@ function InputCell({
 }) {
   const [focused, setFocused] = React.useState(false);
   const isSelected = Boolean(cellId && selectedCellId === cellId);
+  const fullValueLength = Math.max(String(value).length, 4);
   const selectCell = (selectedValue = value) => {
     if (cellId) onSelectCell?.({ id: cellId, label: cellLabel, value: selectedValue, isFormula: false });
   };
@@ -331,6 +332,8 @@ function InputCell({
       <input
         type="number"
         step="any"
+        size={showFullNumbers ? fullValueLength : undefined}
+        style={showFullNumbers ? { width: `${fullValueLength + 1}ch` } : undefined}
         value={
           showFullNumbers
             ? String(value)
@@ -747,7 +750,7 @@ export default function HasilPengolahanNeraca({ user }) {
         title={`Tabel 1. Neraca Fisik ${activeSheet} (000m3)`}
         description="Persediaan Awal 2020 diisi manual; tahun berikutnya mengikuti Persediaan Akhir tahun lalu. Persediaan akhir, perkiraan cadangan, dan laju dihitung otomatis."
       >
-        <table className="spreadsheet-grid timber-grid">
+        <table className={`spreadsheet-grid timber-grid${showFullNumbers ? " show-full-numbers" : ""}`}>
           <thead>
             <tr>
               <th>Tahun</th>
@@ -811,7 +814,7 @@ export default function HasilPengolahanNeraca({ user }) {
         title={`Tabel 2. Penghitungan NPV ${activeSheet}`}
         description="Discount rate dan GOS per unit diisi manual; resource rent, discount factor, dan NPV memakai rumus."
       >
-        <table className="spreadsheet-grid timber-grid">
+        <table className={`spreadsheet-grid timber-grid${showFullNumbers ? " show-full-numbers" : ""}`}>
           <thead>
             <tr>
               <th>Tahun</th>
@@ -865,7 +868,7 @@ export default function HasilPengolahanNeraca({ user }) {
         title={`Tabel 3. Neraca Moneter ${activeSheet} (miliar Rp)`}
         description="Nilai moneter diturunkan dari neraca fisik dan NPV per stok akhir sesuai relasi workbook."
       >
-        <table className="spreadsheet-grid timber-grid">
+        <table className={`spreadsheet-grid timber-grid${showFullNumbers ? " show-full-numbers" : ""}`}>
           <thead>
             <tr>
               <th>Tahun</th>
@@ -923,7 +926,7 @@ export default function HasilPengolahanNeraca({ user }) {
           title={`I. Neraca Fisik ${activeSheet} (000 M3)`}
           description="Rekap per tahun. Baris turunan memakai rumus; sel putih pada tahun historis bisa diisi manual."
         >
-          <table className="spreadsheet-grid recap-grid">
+          <table className={`spreadsheet-grid recap-grid${showFullNumbers ? " show-full-numbers" : ""}`}>
             <thead>
               <tr>
                 <th>Perincian</th>
@@ -980,7 +983,7 @@ export default function HasilPengolahanNeraca({ user }) {
           title={`III. Neraca Moneter ${activeSheet} (miliar Rp)`}
           description="Rekap moneter per tahun. Tahun 2008 ke atas diturunkan dari sheet regional."
         >
-          <table className="spreadsheet-grid recap-grid">
+          <table className={`spreadsheet-grid recap-grid${showFullNumbers ? " show-full-numbers" : ""}`}>
             <thead>
               <tr>
                 <th>Perincian</th>
