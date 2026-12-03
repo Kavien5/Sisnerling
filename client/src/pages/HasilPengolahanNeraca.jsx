@@ -1,6 +1,7 @@
 import React from "react";
 import { api } from "../api.js";
 import { canEditData, isAdmin } from "../auth.js";
+import { ensureCollabSocket } from "../collabSocket.js";
 import Logo from "../components/Logo.jsx";
 import Modal from "../components/Modal.jsx";
 import TimberLogo from "../components/TimberLogo.jsx";
@@ -548,9 +549,16 @@ export default function HasilPengolahanNeraca({ user }) {
             .filter((year) => Number.isInteger(year))
             .sort((a, b) => a - b)
         );
+        const availableYears = response.rows
+          .map((row) => Number(row.year))
+          .filter((year) => Number.isInteger(year))
+          .sort((a, b) => b - a);
+        setYear((current) => (availableYears.includes(Number(current)) ? Number(current) : availableYears[0] || ""));
       })
-      .catch((loadError) => {
-        if (active) setError(loadError.message || "Gagal memuat hasil pengolahan Timber.");
+      .catch((err) => {
+        if (!active) return;
+        setError(err.message || "Gagal memuat data hasil Timber dari database.");
+        setRecords([]);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -559,6 +567,19 @@ export default function HasilPengolahanNeraca({ user }) {
       active = false;
     };
   }, [refreshKey, setRecords]);
+
+  React.useEffect(() => {
+    const socket = ensureCollabSocket();
+    if (!socket) return undefined;
+    const onNeracaUpdated = (payload) => {
+      if (payload && payload.module && payload.module !== "timber") return;
+      flushPending().finally(() => setRefreshKey((key) => key + 1));
+    };
+    socket.on("neraca-updated", onNeracaUpdated);
+    return () => {
+      socket.off("neraca-updated", onNeracaUpdated);
+    };
+  }, [flushPending]);
 
   const displayYears = React.useMemo(() => {
     if (!sharedYears.length) return DEFAULT_DISPLAY_YEARS;

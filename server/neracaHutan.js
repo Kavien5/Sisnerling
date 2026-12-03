@@ -2178,25 +2178,58 @@ function createNeracaRouter({ onChange } = {}) {
     sourceRows.forEach((row) => {
       if (!sourceBySheet.has(row.sheet)) sourceBySheet.set(row.sheet, row.nilai);
     });
+    const [existingRows] = await pool.query(
+      "SELECT sheet, nilai FROM hasil_pengolahan_timber WHERE tahun = ?",
+      [Number(target)]
+    );
+    const existingBySheet = new Map(existingRows.map((row) => [String(row.sheet), row.nilai]));
 
+    const oldCells = [];
+    const newCells = [];
     for (const sheet of TIMBER_SHEETS) {
-      const values = parseTimberValues(sourceBySheet.get(sheet));
-      await pool.query(
+      const oldValues = parseTimberSnapshotValues(existingBySheet.get(sheet));
+      const seededValues = parseTimberValues(sourceBySheet.get(sheet));
+      const [result] = await pool.query(
         `INSERT IGNORE INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
          VALUES (?, ?, ?, ?)`,
-        [sheet, Number(target), JSON.stringify(values), req.user.id]
+        [sheet, Number(target), JSON.stringify(seededValues), req.user.id]
       );
+      const finalValues = result.affectedRows > 0 ? seededValues : oldValues;
+      TIMBER_INPUT_FIELDS.forEach((field) => {
+        const oldValue = oldValues[field] ?? 0;
+        const newValue = finalValues[field] ?? 0;
+        if (String(oldValue) !== String(newValue)) {
+          oldCells.push({ sheet, year: Number(target), field, value: oldValue });
+          newCells.push({ sheet, year: Number(target), field, value: newValue });
+        }
+      });
     }
+    return { oldCells, newCells };
   };
 
   router.post("/tahun", requireRole("admin"), async (req, res) => {
     try {
+      let timberSnapshot = { oldCells: [], newCells: [] };
       const { data, target } = await addYear(
         req.body ? req.body.year : undefined,
-        (newYear) => seedTimberHasilYear(req, newYear)
+        async (newYear) => {
+          timberSnapshot = await seedTimberHasilYear(req, newYear);
+        }
       );
       notifyChange("year");
       await logActivity(req, "update", `Menambahkan tahun ${target} pada Input & Pengolahan Neraca Hutan dan LK Timber`);
+      if (timberSnapshot.newCells.length) {
+        await logAudit({
+          userId: req.user.id,
+          action: "create",
+          module: "timber",
+          description: `Menambah tahun ${target} pada LK Timber (${timberSnapshot.newCells.length} nilai tersinkron)`,
+          recordId: String(target),
+          oldData: { timberCells: timberSnapshot.oldCells },
+          newData: { timberCells: timberSnapshot.newCells },
+          req,
+        });
+      }
       res.json({
         message: `Tahun ${target} berhasil ditambahkan ke seluruh sheet dan tersinkron dengan hasil pengolahan!`,
         ...neracaResponse(),
@@ -2208,15 +2241,44 @@ function createNeracaRouter({ onChange } = {}) {
   });
 
   const clearTimberHasilYear = async (year) => {
+    const [rows] = await pool.query(
+      "SELECT sheet, nilai FROM hasil_pengolahan_timber WHERE tahun = ?",
+      [Number(year)]
+    );
+    const oldCells = [];
+    rows.forEach((row) => {
+      const sheet = String(row.sheet || "");
+      if (!TIMBER_SHEETS.includes(sheet)) return;
+      const values = parseTimberSnapshotValues(row.nilai);
+      TIMBER_INPUT_FIELDS.forEach((field) => {
+        oldCells.push({ sheet, year: Number(year), field, value: values[field] ?? 0 });
+      });
+    });
     await pool.query("DELETE FROM hasil_pengolahan_timber WHERE tahun = ?", [Number(year)]);
+    return { oldCells, newCells: oldCells.map((cell) => ({ ...cell, value: 0 })) };
   };
 
   const handleRemoveYearRoute = async (req, res) => {
     try {
       const rawYear = req.params.year !== undefined ? req.params.year : req.body && req.body.year;
-      const { data, target } = await removeYear(rawYear, (yearToDelete) => clearTimberHasilYear(yearToDelete));
+      let timberSnapshot = { oldCells: [], newCells: [] };
+      const { data, target } = await removeYear(rawYear, async (yearToDelete) => {
+        timberSnapshot = await clearTimberHasilYear(yearToDelete);
+      });
       notifyChange("year");
       await logActivity(req, "delete", `Menghapus tahun ${target} dari Input & Pengolahan Neraca Hutan dan LK Timber`);
+      if (timberSnapshot.oldCells.length) {
+        await logAudit({
+          userId: req.user.id,
+          action: "delete",
+          module: "timber",
+          description: `Menghapus tahun ${target} dari LK Timber (${timberSnapshot.oldCells.length} nilai)`,
+          recordId: String(target),
+          oldData: { timberCells: timberSnapshot.oldCells },
+          newData: { timberCells: timberSnapshot.newCells },
+          req,
+        });
+      }
       res.json({
         message: `Tahun ${target} berhasil dihapus dari seluruh sheet dan hasil pengolahan!`,
         ...neracaResponse(),
@@ -2384,7 +2446,7 @@ function timberCellKey(cell) {
   return String(cell.sheet || "") + "::" + Number(cell.year) + "::" + String(cell.field || "");
 }
 
-async function readTimberCellValues(cells) {
+async function readTimberCellValues(cells, conn = pool) {
   if (!Array.isArray(cells) || !cells.length) {
     const err = new Error("Snapshot perubahan LK Timber tidak valid.");
     err.status = 400;
@@ -2406,7 +2468,7 @@ async function readTimberCellValues(cells) {
   });
   const current = [];
   for (const group of groups.values()) {
-    const [[row]] = await pool.query(
+    const [[row]] = await conn.query(
       "SELECT nilai FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ? LIMIT 1",
       [group.sheet, group.year]
     );
@@ -2418,8 +2480,8 @@ async function readTimberCellValues(cells) {
   return current;
 }
 
-async function applyTimberCellValues(cells, actorId = null) {
-  const current = await readTimberCellValues(cells);
+async function applyTimberCellValues(cells, actorId = null, conn = pool) {
+  const current = await readTimberCellValues(cells, conn);
   const groups = new Map();
   cells.forEach((cell) => {
     const sheet = String(cell.sheet || "");
@@ -2441,13 +2503,13 @@ async function applyTimberCellValues(cells, actorId = null) {
     groups.get(key).values.set(field, value);
   });
   for (const group of groups.values()) {
-    const [[existing]] = await pool.query(
+    const [[existing]] = await conn.query(
       "SELECT nilai FROM hasil_pengolahan_timber WHERE sheet = ? AND tahun = ? LIMIT 1",
       [group.sheet, group.year]
     );
     const values = parseTimberSnapshotValues(existing ? existing.nilai : undefined);
     group.values.forEach((value, field) => { values[field] = value; });
-    await pool.query(
+    await conn.query(
       `INSERT INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
        VALUES (?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), updated_by = VALUES(updated_by)`,

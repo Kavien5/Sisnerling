@@ -860,7 +860,7 @@ router.post("/logs/:id/restore", requireRole("admin"), async (req, res, next) =>
       if (!cellsToRestore.length || (selectedFields && selectedFields.size !== cellsToRestore.length)) {
         throw badRestoreSelection("Pilihan sel Timber tidak valid atau tidak berisi perubahan yang dapat dipulihkan.");
       }
-      preRestoreState = { timberCells: await applyTimberCellValues(cellsToRestore, req.user.id) };
+      preRestoreState = { timberCells: await applyTimberCellValues(cellsToRestore, req.user.id, connection) };
       postRestoreState = { timberCells: cellsToRestore };
       restoredDescription = `Memulihkan ${cellsToRestore.length} dari ${oldData.timberCells.length} nilai Timber ke kondisi sebelum aktivitas #${log.id}`;
     }
@@ -879,7 +879,7 @@ router.post("/logs/:id/restore", requireRole("admin"), async (req, res, next) =>
     );
 
     await connection.commit();
-    if (log.module === "neraca") emitNeracaUpdate({ action: "restore" });
+    if (log.module === "neraca" || log.module === "timber") emitNeracaUpdate({ action: "restore", module: log.module });
 
     // Catat tindakan restore sebagai audit log baru yang dapat ditelusuri
     await logAudit({
