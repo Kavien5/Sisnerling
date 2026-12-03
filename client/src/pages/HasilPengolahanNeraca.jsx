@@ -437,6 +437,7 @@ export default function HasilPengolahanNeraca({ user }) {
   const [deleteYearOpen, setDeleteYearOpen] = React.useState(false);
   const [yearToDelete, setYearToDelete] = React.useState("");
   const [deletingYear, setDeletingYear] = React.useState(false);
+  const [resettingToTemplate, setResettingToTemplate] = React.useState(false);
   const latestSharedYear = sharedYears.length ? Math.max(...sharedYears) : null;
   const nextSharedYear = latestSharedYear === null ? null : latestSharedYear + 1;
   const [activeSheet, setActiveSheet] = React.useState(SHEETS[0].name);
@@ -482,21 +483,25 @@ export default function HasilPengolahanNeraca({ user }) {
       if (!pendingSaves.current.has(entry.key)) continue;
       try {
         const saved = await api.saveTimberHasil(entry.sheet, entry.year, entry.values);
-        setRecords((prev) =>
-          prev.map((item) =>
-            item.sheet === entry.sheet && Number(item.year) === entry.year
-              ? { ...item, values: saved.values, updatedAt: saved.updatedAt }
-              : item
-          )
-        );
-        setDirty((prev) => {
-          const next = new Set(prev);
-          next.delete(entry.key);
-          return next;
-        });
-        pendingSaves.current.delete(entry.key);
+        const currentPending = pendingSaves.current.get(entry.key);
+        const hasNewer = currentPending && currentPending !== entry;
+        if (!hasNewer) {
+          setRecords((prev) =>
+            prev.map((item) =>
+              item.sheet === entry.sheet && Number(item.year) === entry.year
+                ? { ...item, values: saved.values, updatedAt: saved.updatedAt }
+                : item
+            )
+          );
+          setDirty((prev) => {
+            const next = new Set(prev);
+            next.delete(entry.key);
+            return next;
+          });
+          pendingSaves.current.delete(entry.key);
+          savedCount += 1;
+        }
         latestUpdatedAt = saved.updatedAt || latestUpdatedAt;
-        savedCount += 1;
       } catch {
         failed += 1;
       }
@@ -542,18 +547,19 @@ export default function HasilPengolahanNeraca({ user }) {
         if (!Array.isArray(response.rows)) {
           throw new Error("Format data hasil Timber dari server tidak valid.");
         }
-        setRecords(response.rows);
+        const mergedRows = response.rows.map((item) => {
+          const key = `${item.sheet}::${item.year}`;
+          const pending = pendingSaves.current.get(key);
+          return pending ? { ...item, values: { ...item.values, ...pending.values } } : item;
+        });
+        setRecords(mergedRows);
         setSharedYears(
           (Array.isArray(stateResponse.years) ? stateResponse.years : [])
             .map(Number)
             .filter((year) => Number.isInteger(year))
             .sort((a, b) => a - b)
         );
-        const availableYears = response.rows
-          .map((row) => Number(row.year))
-          .filter((year) => Number.isInteger(year))
-          .sort((a, b) => b - a);
-        setYear((current) => (availableYears.includes(Number(current)) ? Number(current) : availableYears[0] || ""));
+        // data dimuat; tahun ditampilkan mengikuti sharedYears/displayYears
       })
       .catch((err) => {
         if (!active) return;
@@ -573,6 +579,18 @@ export default function HasilPengolahanNeraca({ user }) {
     if (!socket) return undefined;
     const onNeracaUpdated = (payload) => {
       if (payload && payload.module && payload.module !== "timber") return;
+      const action = payload && payload.action;
+      if (action === "restore" || action === "year" || action === "reset") {
+        if (autosaveTimer.current) {
+          clearTimeout(autosaveTimer.current);
+          autosaveTimer.current = null;
+        }
+        pendingSaves.current.clear();
+        setDirty(new Set());
+        setSaveError("");
+        setRefreshKey((key) => key + 1);
+        return;
+      }
       flushPending().finally(() => setRefreshKey((key) => key + 1));
     };
     socket.on("neraca-updated", onNeracaUpdated);
@@ -635,6 +653,27 @@ export default function HasilPengolahanNeraca({ user }) {
       : DEFAULT_DISPLAY_YEARS[DEFAULT_DISPLAY_YEARS.length - 1];
     setNewYear(String(lastYear + 1));
     setAddYearOpen(true);
+  };
+
+  const handleResetToTemplate = async () => {
+    if (!canManage || testMode || resettingToTemplate || dirtyCount > 0) return;
+    if (
+      !window.confirm(
+        "Reset semua input sheet regional LK Timber ke data acuan Excel (LK kayu atau timber .xlsx) di folder server/storage/templates? Nilai yang sudah diedit akan dikembalikan seperti semula."
+      )
+    ) {
+      return;
+    }
+    setResettingToTemplate(true);
+    try {
+      const response = await api.resetTimberHasilToTemplate();
+      setRefreshKey((key) => key + 1);
+      toast(response.message || "Data LK Timber berhasil direset ke data acuan Excel.", "success");
+    } catch (err) {
+      toast(err.message || "Gagal mereset data LK Timber ke data acuan Excel.", "error");
+    } finally {
+      setResettingToTemplate(false);
+    }
   };
 
   const handleAddYear = async (event) => {
@@ -1147,6 +1186,17 @@ export default function HasilPengolahanNeraca({ user }) {
                       ? "Menunggu simpan otomatis"
                       : "Tersimpan di database"}
             </span>
+            {canManage && !testMode && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleResetToTemplate}
+                disabled={loading || saving || resettingToTemplate || dirtyCount > 0}
+                title="Menimpa input sheet regional dengan data workbook LK Timber bawaan."
+              >
+                <IconRotate size={14} /> {resettingToTemplate ? "Mereset..." : "Reset dari Excel"}
+              </button>
+            )}
             {canManage && !testMode && (
               <button
                 type="button"

@@ -257,6 +257,11 @@ export const api = {
   getNeracaTasks: () => request("/api/neraca/tasks"),
   getNeracaResults: () => request("/api/neraca/results"),
   getTimberHasil: () => request("/api/neraca/timber/hasil"),
+  resetTimberHasilToTemplate: () =>
+    request("/api/neraca/timber/hasil/reset-to-template", {
+      method: "POST",
+      body: "{}",
+    }),
   saveTimberHasil: (sheet, year, values) =>
     request(`/api/neraca/timber/hasil/${encodeURIComponent(sheet)}/${encodeURIComponent(year)}`, {
       method: "PUT",

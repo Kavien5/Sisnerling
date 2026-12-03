@@ -1,8 +1,10 @@
 const express = require("express");
+const fs = require("fs");
 const { logAudit } = require("./auditLog");
 const { pool } = require("./db");
 const { requireRole } = require("./auth");
 const ExcelJS = require("exceljs");
+const path = require("path");
 
 const REGIONAL_SHEETS = ["Jati Jawa", "Rimba Jawa", "Rimba Luar Jawa"];
 const OPENING_STOCK_ENTRY_YEAR = "2020";
@@ -116,6 +118,110 @@ function classifyColumnLabel(label) {
   if (s.includes("konversi") || s.includes("losses")) return "konversiKerusakan";
   if (s.includes("penebangan") || s.includes("harvest")) return "penebangan";
   return null;
+}
+
+function resolveTimberTemplatePath() {
+  const dir = path.join(__dirname, "storage", "templates");
+  const candidates = [
+    "LK kayu atau timber .xlsx",
+    "LK kayu atau timber.xlsx",
+    "LK Kayu atau Timber.xlsx",
+    "1. LK Kayu atau Timber (1).xlsx",
+    "2. LK Timber.xlsx",
+  ];
+  for (const name of candidates) {
+    const full = path.join(dir, name);
+    if (fs.existsSync(full)) return { full, name };
+  }
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  const match = files.find((f) => /lk.*kayu.*timber|timber/i.test(f) && /\.xlsx$/i.test(f));
+  if (match) return { full: path.join(dir, match), name: match };
+  const err = new Error("File acuan LK Kayu/Timber (.xlsx) tidak ditemukan di folder server/storage/templates.");
+  err.status = 404;
+  throw err;
+}
+
+async function readTimberTemplateDefaults(templatePathArg) {
+  const templatePath = templatePathArg || resolveTimberTemplatePath().full;
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(templatePath);
+  const defaults = new Map();
+  const physicalFields = new Set([
+    "persediaanAwal",
+    "pertumbuhan",
+    "penanaman",
+    "konversiKerusakan",
+    "penebangan",
+  ]);
+
+  REGIONAL_SHEETS.forEach((sheetName) => {
+    const sheet = workbook.getWorksheet(sheetName);
+    if (!sheet) throw new Error(`Sheet "${sheetName}" tidak ada di workbook LK Timber bawaan.`);
+
+    let section = null;
+    let columns = {};
+    for (let rowNumber = 1; rowNumber <= sheet.rowCount; rowNumber += 1) {
+      const row = sheet.getRow(rowNumber);
+      const firstText = cellText(row.getCell(1).value).trim();
+      const title = firstText.toLowerCase().match(/^tabel\s*([123])\b/);
+      if (title) {
+        section = title[1] === "1" ? "physical" : title[1] === "2" ? "npv" : null;
+        columns = {};
+        continue;
+      }
+
+      const headerCells = [];
+      row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+        headerCells.push({ cell, columnNumber, label: cellText(cell.value).trim().toLowerCase() });
+      });
+      const rateHeader = headerCells.find(({ label }) =>
+        /discount rate|government bond/.test(label)
+      );
+      if (rateHeader) {
+        section = "npv";
+        const gosHeader = headerCells.find(({ label }) => /gos\s+per\s+unit/.test(label));
+        const resourceRentHeader = headerCells.find(({ label }) => /resource rent/.test(label));
+        const gosColumn = gosHeader ? gosHeader.columnNumber : rateHeader.columnNumber + 1;
+        columns = { [rateHeader.columnNumber]: "bondRate" };
+        if (!resourceRentHeader || gosColumn < resourceRentHeader.columnNumber) {
+          columns[gosColumn] = "gos";
+        }
+        continue;
+      }
+
+      if (section !== "npv" && section !== null) {
+        const physicalColumns = {};
+        headerCells.forEach(({ cell, columnNumber }) => {
+          const field = classifyColumnLabel(cell.value);
+          if (physicalFields.has(field)) physicalColumns[columnNumber] = field;
+        });
+        if (Object.keys(physicalColumns).length) {
+          section = "physical";
+          columns = physicalColumns;
+          continue;
+        }
+      }
+
+      if (!section || !/^\d{4}$/.test(firstText)) continue;
+      const year = Number(firstText);
+      let values = defaults.get(`${sheetName}::${year}`);
+      if (!values) {
+        values = {};
+        defaults.set(`${sheetName}::${year}`, values);
+      }
+      Object.entries(columns).forEach(([columnNumber, field]) => {
+        if (field === "persediaanAwal" && year > 2020) return;
+        const cellValue = row.getCell(Number(columnNumber)).value;
+        const raw =
+          cellValue && typeof cellValue === "object" && cellValue.result !== undefined
+            ? cellValue.result
+            : cellValue;
+        const numeric = raw === null || raw === undefined || raw === "" ? 0 : Number(raw);
+        values[field] = Number.isFinite(numeric) ? numeric : 0;
+      });
+    }
+  });
+  return defaults;
 }
 
 // Pemetaan baris sheet "Data Penunjang" workbook LK asli (label di kolom B) ke id
@@ -1595,6 +1701,9 @@ function createNeracaRouter({ onChange } = {}) {
   const notifyChange = (action) => {
     if (onChange) onChange({ action, updatedAt: new Date().toISOString() });
   };
+  const notifyTimberChange = (action) => {
+    if (onChange) onChange({ module: "timber", action, updatedAt: new Date().toISOString() });
+  };
   const logActivity = (req, action, description, recordId = null) => {
     return logAudit({
       userId: req.user.id,
@@ -1802,6 +1911,82 @@ function createNeracaRouter({ onChange } = {}) {
           updatedBy: row.updated_by,
           updatedAt: row.updated_at,
         })),
+      });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.post("/timber/hasil/reset-to-template", requireRole("admin"), async (req, res) => {
+    try {
+      const template = resolveTimberTemplatePath();
+      const defaults = await readTimberTemplateDefaults(template.full);
+      const connection = await pool.getConnection();
+      const oldCells = [];
+      const newCells = [];
+      const updatedRows = new Set();
+      try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query(
+          `SELECT sheet, tahun, nilai
+           FROM hasil_pengolahan_timber
+           WHERE sheet IN (?, ?, ?)
+           FOR UPDATE`,
+          REGIONAL_SHEETS
+        );
+        const existingByKey = new Map(
+          rows.map((row) => [`${row.sheet}::${Number(row.tahun)}`, row])
+        );
+        for (const [key, sourceValues] of defaults) {
+          const [sheet, rawYear] = key.split("::");
+          const year = Number(rawYear);
+          const existing = existingByKey.get(key);
+          const previousValues = parseTimberValues(existing ? existing.nilai : undefined);
+          const restoredValues = parseTimberValues(sourceValues);
+          const changedFields = TIMBER_INPUT_FIELDS.filter(
+            (field) => String(previousValues[field]) !== String(restoredValues[field])
+          );
+          changedFields.forEach((field) => {
+            oldCells.push({ sheet, year, field, value: previousValues[field] });
+            newCells.push({ sheet, year, field, value: restoredValues[field] });
+          });
+          if (!changedFields.length) continue;
+          await connection.query(
+            `INSERT INTO hasil_pengolahan_timber (sheet, tahun, nilai, updated_by)
+             VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE nilai = VALUES(nilai), updated_by = VALUES(updated_by)`,
+            [sheet, year, JSON.stringify(restoredValues), req.user.id]
+          );
+          updatedRows.add(key);
+        }
+        await connection.commit();
+      } catch (err) {
+        await connection.rollback();
+        throw err;
+      } finally {
+        connection.release();
+      }
+
+      if (newCells.length) {
+        await logAudit({
+          userId: req.user.id,
+          action: "update",
+          module: "timber",
+          description: `Mereset ${newCells.length} nilai LK Timber ke acuan ${template.name}`,
+          recordId: "template-reset",
+          oldData: { timberCells: oldCells },
+          newData: { timberCells: newCells },
+          req,
+        });
+        notifyTimberChange("reset");
+      }
+      res.json({
+        message: newCells.length
+          ? `${newCells.length} nilai pada ${updatedRows.size} baris LK Timber dikembalikan ke data acuan "${template.name}".`
+          : `Data regional LK Timber sudah sesuai dengan data acuan "${template.name}".`,
+        updatedCells: newCells.length,
+        updatedRows: updatedRows.size,
+        template: template.name,
       });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
@@ -2532,6 +2717,7 @@ module.exports = {
   timberCellKey,
   classifyOriginalRow,
   classifyColumnLabel,
+  readTimberTemplateDefaults,
   matchPenunjangRecord,
   detectWideUnitRent,
 };
