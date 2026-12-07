@@ -6,6 +6,15 @@ import "./StatisticalSpreadsheet.css";
 
 const cellKey = (row, col) => `${row}:${col}`;
 
+function structuredColumnWidth(column) {
+  if (!column) return "160px";
+  if (column.key === "kind") return "110px";
+  if (column.key === "unit" || column.label === "Satuan") return "120px";
+  if (column.label === "No.") return "64px";
+  if (column.label === "Komponen / Indikator") return "280px";
+  return "160px";
+}
+
 function formatValue(value) {
   if (value === null || value === undefined || value === "") return "";
   if (typeof value === "number") {
@@ -924,8 +933,8 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
                 <table
                   className="stat-table stat-structured-table"
                   style={{
-                    "--stat-first-col-width": table.columns[0]?.label === "No." ? "64px" : "280px",
-                    "--stat-second-col-width": table.columns[1]?.label === "Komponen / Indikator" ? "280px" : "120px",
+                    "--stat-first-col-width": structuredColumnWidth(table.columns[0]),
+                    "--stat-second-col-width": structuredColumnWidth(table.columns[1]),
                   }}
                 >
                   <colgroup>
@@ -933,12 +942,7 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
                       <col
                         key={column.key || column.sourceCol}
                         className={column.key ? `stat-column-${column.key}` : `stat-column-source-${index}`}
-                        style={{
-                          width: column.key === "kind" ? "110px"
-                            : column.key === "unit" || column.label === "Satuan" ? "120px"
-                              : column.label === "No." ? "64px"
-                                : column.label === "Komponen / Indikator" ? "280px" : "160px",
-                        }}
+                        style={{ width: structuredColumnWidth(column) }}
                       />
                     ))}
                     {Array.from({ length: yearCount }, (_, index) => (
