@@ -557,7 +557,7 @@ function FormulaEditorDialog({ sheetId, sheetName, cell, onClose, onSaved }) {
   );
 }
 
-export default function StatisticalSpreadsheet({ user }) {
+export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
   const [modules, setModules] = React.useState([]);
   const [moduleKey, setModuleKey] = React.useState("");
   const [group, setGroup] = React.useState("primary");
@@ -585,13 +585,16 @@ export default function StatisticalSpreadsheet({ user }) {
     try {
       const result = await api.statisticalModules();
       setModules(result);
-      setModuleKey((current) => result.some((module) => module.key === current) ? current : result[0]?.key || "");
+      setModuleKey((current) => {
+        if (fixedModuleKey) return result.some((module) => module.key === fixedModuleKey) ? fixedModuleKey : "";
+        return result.some((module) => module.key === current) ? current : result[0]?.key || "";
+      });
     } catch (cause) {
       setError(cause.message || "Modul statistik gagal dimuat.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fixedModuleKey]);
 
   React.useEffect(() => {
     loadModules();
@@ -754,8 +757,8 @@ export default function StatisticalSpreadsheet({ user }) {
   const visibleSheets = filterSheetsByGroup(selectedModule?.sheets || [], group);
   const shownSheets = showAllSheets ? visibleSheets : visibleSheets.slice(0, 6);
   const structuredTables = sheetMeta ? buildStructuredTables(sheetMeta, cells, {
-    minYear: moduleKey === 'neraca-hutan' ? 2015 : undefined,
-    maxYear: moduleKey === 'neraca-hutan' ? 2024 : undefined,
+    minYear: fixedModuleKey === "neraca-mineral-energi" ? 2020 : moduleKey === 'neraca-hutan' ? 2015 : undefined,
+    maxYear: fixedModuleKey === "neraca-mineral-energi" || moduleKey === 'neraca-hutan' ? 2024 : undefined,
   }) : [];
   const rawLatestYear = React.useMemo(() => {
     if (!cells.length) return null;
@@ -804,8 +807,12 @@ export default function StatisticalSpreadsheet({ user }) {
       <header className="stat-header">
         <div>
           <div className="stat-eyebrow">PENGOLAHAN DATA STATISTIK</div>
-          <h1>Spreadsheet Statistik</h1>
-          <p>Data input disimpan bersama dan indikator formula dihitung otomatis oleh sistem.</p>
+          <h1>{fixedModuleKey ? selectedModule?.name || "Neraca Aset Mineral & Energi" : "Spreadsheet Statistik"}</h1>
+          <p>
+            {fixedModuleKey
+              ? "Workbook Neraca Aset Mineral & Energi · data input tersimpan bersama dan formula dihitung otomatis."
+              : "Data input disimpan bersama dan indikator formula dihitung otomatis oleh sistem."}
+          </p>
         </div>
         <div className="stat-actions">
           <button className="stat-secondary" onClick={() => setDarkMode((mode) => !mode)} aria-label="Ubah mode gelap">
@@ -837,20 +844,28 @@ export default function StatisticalSpreadsheet({ user }) {
 
       {error && <div className="stat-error" role="alert">{error}</div>}
       {loading && <div className="stat-loading">Memuat tabel statistik…</div>}
-      {!loading && !modules.length && !error && (
-        <div className="stat-empty">Belum ada modul yang dibagikan ke akun ini.</div>
+      {!loading && !selectedModule && !error && (
+        <div className="stat-empty">
+          {fixedModuleKey ? "Workbook Mineral & Energi tidak tersedia untuk akun ini." : "Belum ada modul yang dibagikan ke akun ini."}
+        </div>
       )}
 
-      {!!modules.length && <>
+      {!!selectedModule && <>
         <div className="stat-toolbar">
-          <label htmlFor="stat-module">Modul data</label>
-          <select id="stat-module" value={moduleKey} onChange={(event) => {
-            setModuleKey(event.target.value);
-            setSheetMeta(null);
-            setGroup("primary");
-          }}>
-            {modules.map((module) => <option key={module.key} value={module.key}>{module.name}</option>)}
-          </select>
+          {fixedModuleKey ? (
+            <strong>{selectedModule?.name || "Neraca Aset Mineral & Energi"}</strong>
+          ) : (
+            <>
+              <label htmlFor="stat-module">Modul data</label>
+              <select id="stat-module" value={moduleKey} onChange={(event) => {
+                setModuleKey(event.target.value);
+                setSheetMeta(null);
+                setGroup("primary");
+              }}>
+                {modules.map((module) => <option key={module.key} value={module.key}>{module.name}</option>)}
+              </select>
+            </>
+          )}
           <span>Perubahan angka input langsung disimpan setelah dikonfirmasi.</span>
         </div>
 

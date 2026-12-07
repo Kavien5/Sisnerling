@@ -873,6 +873,7 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
     if (page === "import-result") return "Hasil Import";
     if (page === "spreadsheet") return "Spreadsheet";
     if (page === "statistik") return "Spreadsheet Statistik";
+    if (page === "statistik-mineral-energi") return "Neraca Aset Mineral & Energi";
     if (page === "neraca-input") return "Input & Pengolahan Neraca";
     if (page === "neraca-hasil" || page === "admin-hasil-neraca") return "Hasil Pengolahan Neraca";
     if (page === "chat") return "Grup Chat";
@@ -1066,6 +1067,16 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
               >
                 <span className="icon"><TimberLogo size={16} /></span>
                 LK Timber
+              </button>
+              <button
+                type="button"
+                className={`nav-sub-item${page === "statistik-mineral-energi" ? " active" : ""}`}
+                onClick={() => go("statistik-mineral-energi")}
+                title="Neraca Aset Mineral & Energi"
+                aria-label="Neraca Aset Mineral & Energi"
+              >
+                <span className="icon"><IconCoins size={16} /></span>
+                Mineral &amp; Energi
               </button>
             </div>
           </div>

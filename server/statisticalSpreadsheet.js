@@ -25,7 +25,7 @@ const MODULES = [
     sourceFile: "neraca-mineral-energi.xlsx",
     primarySheets: ["Oil", "Gas", "Coal", "Gold", "Silver", "Copper", "Tin", "Nickel", "Bauxite"],
     parameterSheets: ["Lakin", "Conversion Factor", "Harga Acuan"],
-    maxTahun: 2019,
+    maxTahun: 2024,
   },
 
   {

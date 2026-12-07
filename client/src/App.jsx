@@ -280,6 +280,9 @@ export default function App() {
           />
         )}
         {page === "statistik" && <StatisticalSpreadsheet user={user} />}
+        {page === "statistik-mineral-energi" && (
+          <StatisticalSpreadsheet user={user} fixedModuleKey="neraca-mineral-energi" />
+        )}
         {page === "neraca-input" && <InputPengolahanNeraca />}
         {page === "neraca-hasil" && <HasilPengolahanNeraca user={user} />}
         {page === "chat" && <ChatPage />}
