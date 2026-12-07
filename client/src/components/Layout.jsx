@@ -24,6 +24,7 @@ import {
 import Modal from "./Modal.jsx";
 import Logo from "./Logo.jsx";
 import TimberLogo from "./TimberLogo.jsx";
+import MineralLogo from "./MineralLogo.jsx";
 import ProfileModal from "./ProfileModal.jsx";
 import { useToast } from "./Toast.jsx";
 import { roleLabel, isAdmin } from "../auth.js";
@@ -1075,7 +1076,7 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
                 title="Neraca Aset Mineral & Energi"
                 aria-label="Neraca Aset Mineral & Energi"
               >
-                <span className="icon"><IconCoins size={16} /></span>
+                <span className="icon"><MineralLogo size={16} /></span>
                 Mineral &amp; Energi
               </button>
             </div>
