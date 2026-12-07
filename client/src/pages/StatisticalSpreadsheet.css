@@ -14,6 +14,24 @@
   border-radius: 14px;
 }
 
+.stat-page.stat-full {
+  min-height: calc(100vh - 72px);
+  border-radius: 0;
+  padding: 16px 20px 28px;
+  background: transparent;
+}
+.stat-page.stat-full .stat-header {
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--stat-border);
+}
+.stat-page.stat-full .stat-table-scroll {
+  max-height: calc(100vh - 320px);
+}
+.stat-page.stat-full .stat-table-card {
+  border-radius: 10px;
+}
+
 .stat-page.stat-dark {
   --stat-bg: #111827;
   --stat-surface: #1f2937;

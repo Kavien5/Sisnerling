@@ -812,7 +812,7 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
   };
 
   return (
-    <section className={`stat-page${darkMode ? " stat-dark" : ""}`}>
+    <section className={`stat-page${darkMode ? " stat-dark" : ""}${fixedModuleKey ? " stat-full" : ""}`}>
       <header className="stat-header">
         <div>
           <div className="stat-eyebrow">PENGOLAHAN DATA STATISTIK</div>

@@ -1040,7 +1040,7 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
   );
 
   return (
-    <div className={`layout${page === "chat" ? " layout-chat" : ""}`}>
+    <div className={`layout${page === "chat" ? " layout-chat" : ""}${page === "statistik-mineral-energi" ? " layout-full" : ""}`}>
       <aside className={`sidebar${open ? " open" : ""}`}>
         <div className="sidebar-brand" onClick={() => setPage("dashboard")} style={{ cursor: "pointer" }}>
           <div className="brand-logo">
