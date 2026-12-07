@@ -248,9 +248,9 @@ const PHYSICAL_INPUT_COLUMNS = [
 ];
 
 const PHYSICAL_FORMULA_COLUMNS = [
-  { key: "persediaanAkhir", label: "Persediaan Akhir" },
-  { key: "perkiraanCadangan", label: "Perkiraan Cadangan" },
-  { key: "lajuPersediaanAkhir", label: "Laju Persediaan Akhir" },
+  { key: "persediaanAkhir", label: "Persediaan Akhir", formula: "=Persediaan Awal + Pertumbuhan + Penanaman - Konversi & Kerusakan - Penebangan" },
+  { key: "perkiraanCadangan", label: "Perkiraan Cadangan", formula: "=IF(Penebangan>0; Persediaan Akhir / Penebangan; 0)" },
+  { key: "lajuPersediaanAkhir", label: "Laju Persediaan Akhir", formula: "=IF(Persediaan Akhir(t-1)>0; (Persediaan Akhir / Persediaan Akhir(t-1))*100 - 100; 0)" },
 ];
 
 const NPV_INPUT_COLUMNS = [
@@ -390,15 +390,16 @@ function FormulaCell({
   selectedCellId,
   onSelectCell,
   showFullNumbers = false,
+  formula = "",
 }) {
   const isSelected = Boolean(cellId && selectedCellId === cellId);
   const selectCell = () => {
-    if (cellId) onSelectCell?.({ id: cellId, label: cellLabel, value, isFormula: true });
+    if (cellId) onSelectCell?.({ id: cellId, label: cellLabel, value, isFormula: true, formula });
   };
   return (
     <td
       className={`cell-formula${isSelected ? " cell-selected" : ""}`}
-      title={title || "Dihitung otomatis (fx)"}
+      title={formula ? `Rumus: ${formula}` : (title || "Dihitung otomatis (fx)")}
       onClick={selectCell}
       onFocus={selectCell}
       tabIndex={0}
@@ -863,6 +864,7 @@ export default function HasilPengolahanNeraca({ user }) {
                     <FormulaCell
                       key={column.key}
                       value={row.fisik.persediaanAwal}
+                      formula="=Persediaan Akhir(t-1)"
                       title={`Mengikuti Persediaan Akhir ${row.year - 1}`}
                       cellId={`fisik:${row.year}:${column.key}`}
                       cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
@@ -888,6 +890,7 @@ export default function HasilPengolahanNeraca({ user }) {
                   <FormulaCell
                     key={column.key}
                     value={row.fisik[column.key]}
+                    formula={column.formula}
                     cellId={`fisik:${row.year}:${column.key}`}
                     cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
@@ -942,6 +945,7 @@ export default function HasilPengolahanNeraca({ user }) {
                     key={column.key}
                     value={row.npv[column.key]}
                     decimals={column.key === "faktorDiskon" && activeSheet !== "Jati Jawa" ? 2 : column.decimals}
+                    formula={column.formula}
                     cellId={`npv:${row.year}:${column.key}`}
                     cellLabel={`${activeSheet} | Tabel 2 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
@@ -977,6 +981,7 @@ export default function HasilPengolahanNeraca({ user }) {
                   <FormulaCell
                     key={column.key}
                     value={row.moneter[column.key]}
+                    formula={column.formula}
                     cellId={`moneter:${row.year}:${column.key}`}
                     cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
@@ -1350,12 +1355,16 @@ export default function HasilPengolahanNeraca({ user }) {
         </span>
         <div className="hpn-formula-value" aria-live="polite">
           {selectedCell ? (
-            <>
-              <small>Nilai lengkap</small>
-              <code>{String(selectedCell.value)}</code>
-            </>
+            <div className="hpn-formula-detail">
+              {selectedCell.formula ? (
+                <span className="hpn-formula-expr"><small>Rumus</small><code>{selectedCell.formula}</code></span>
+              ) : (
+                <span className="hpn-formula-expr"><small>Tipe</small><code>{selectedCell.isFormula ? "Dihitung otomatis (fx)" : "Input manual"}</code></span>
+              )}
+              <span className="hpn-formula-result"><small>Nilai</small><code>{String(selectedCell.value)}</code></span>
+            </div>
           ) : (
-            <span>Pilih sel pada tabel untuk melihat angka lengkap</span>
+            <span>Pilih sel pada tabel untuk melihat angka lengkap dan rumus</span>
           )}
         </div>
       </div>

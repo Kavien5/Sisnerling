@@ -459,6 +459,12 @@
   font-weight: 700;
 }
 
+.hpn-root .hpn-formula-detail { display:flex; align-items:center; gap:1rem; width:100%; min-width:0; flex-wrap:wrap; }
+.hpn-root .hpn-formula-expr, .hpn-root .hpn-formula-result { display:inline-flex; align-items:baseline; gap:0.45rem; min-width:0; }
+.hpn-root .hpn-formula-expr { flex:1 1 260px; }
+.hpn-root .hpn-formula-expr code { color:#1d4ed8; font-size:0.78rem; font-weight:600; white-space:normal; }
+.hpn-root .hpn-formula-result { flex:0 0 auto; }
+
 .hpn-root .timber-grid {
   min-width: 1100px;
 }
