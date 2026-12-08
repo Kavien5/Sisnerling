@@ -604,6 +604,13 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
   const canManage = user?.role === "admin";
   const access = selectedModule?.access;
 
+  // Terapkan latar gelap ke area layout (bukan hanya kartu tabel) agar tema
+  // gelap tidak menyisakan ruang putih di sekitar halaman.
+  React.useEffect(() => {
+    document.body.classList.toggle("stat-dark-active", darkMode);
+    return () => document.body.classList.remove("stat-dark-active");
+  }, [darkMode]);
+
   const loadModules = React.useCallback(async () => {
     setLoading(true);
     setError("");

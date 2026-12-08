@@ -571,6 +571,11 @@ export default function InputPengolahanNeraca() {
     localStorage.setItem("sisnerling_neraca_theme", next);
   };
 
+  React.useEffect(() => {
+    document.body.classList.toggle("stat-dark-active", theme === "dark");
+    return () => document.body.classList.remove("stat-dark-active");
+  }, [theme]);
+
   const toggleIncludeHidden = async (next) => {
     if (!canManage) return;
     if (!(await flushCurrentDatasetChanges())) return;

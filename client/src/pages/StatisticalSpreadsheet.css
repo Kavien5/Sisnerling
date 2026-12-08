@@ -31,6 +31,9 @@
 .stat-page.stat-full .stat-table-card {
   border-radius: 10px;
 }
+.stat-page.stat-dark.stat-full {
+  background: var(--stat-bg);
+}
 
 .stat-page.stat-dark {
   --stat-bg: #111827;
@@ -744,4 +747,41 @@
   .stat-toolbar { align-items: flex-start; flex-direction: column; }
   .stat-table-card-heading { align-items: flex-start; flex-direction: column; }
   .stat-structured-table { font-size: 11px; }
+}
+
+/* ---- Tema gelap menyeluruh: area layout & topbar ikut gelap ----
+   Class ini dipasang di <body> oleh halaman statistik / neraca saat mode
+   gelap aktif, lalu dilepas saat kembali ke mode terang. */
+body.stat-dark-active {
+  background: #0b1220;
+}
+body.stat-dark-active .main-area,
+body.stat-dark-active .main-content {
+  background: #111827;
+  background-image: none;
+}
+body.stat-dark-active .topbar {
+  background: #111827;
+  border-bottom-color: #374151;
+}
+body.stat-dark-active .topbar-title h1 {
+  background: linear-gradient(90deg, #c7d2fe 0%, #a78bfa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+body.stat-dark-active .topbar-title p,
+body.stat-dark-active .topbar-user-email {
+  color: #94a3b8;
+}
+body.stat-dark-active .topbar-user-name {
+  color: #e5e7eb;
+}
+body.stat-dark-active .topbar-profile:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+body.stat-dark-active .hamburger {
+  background: #1f2937;
+  border-color: #374151;
+  color: #e5e7eb;
 }

@@ -453,9 +453,23 @@ export default function HasilPengolahanNeraca({ user }) {
   const [lastSavedAt, setLastSavedAt] = React.useState(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
   const [dirty, setDirty] = React.useState(() => new Set());
+  const [theme, setTheme] = React.useState(() => localStorage.getItem("sisnerling_neraca_theme") || "light");
   const pendingSaves = React.useRef(new Map());
   const autosaveTimer = React.useRef(null);
   const savingRef = React.useRef(false);
+
+  React.useEffect(() => {
+    document.body.classList.toggle("stat-dark-active", theme === "dark");
+    return () => document.body.classList.remove("stat-dark-active");
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((current) => {
+      const next = current === "dark" ? "light" : "dark";
+      localStorage.setItem("sisnerling_neraca_theme", next);
+      return next;
+    });
+  };
 
   const setRecords = React.useCallback((updater) => {
     const next = typeof updater === "function" ? updater(recordsRef.current) : updater;
@@ -1154,7 +1168,7 @@ export default function HasilPengolahanNeraca({ user }) {
     );
 
   return (
-    <div className="ipn-root hpn-root" data-theme="light">
+    <div className="ipn-root hpn-root" data-theme={theme}>
       <header className="app-header">
         <div className="header-container">
           <div className="brand-wrapper">
@@ -1173,6 +1187,14 @@ export default function HasilPengolahanNeraca({ user }) {
             </div>
           </div>
           <div className="hpn-header-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-icon"
+              onClick={toggleTheme}
+              title={theme === "dark" ? "Ganti ke mode terang" : "Ganti ke mode gelap"}
+            >
+              <IconCoins size={15} />
+            </button>
             <span
               className={`hpn-save-status${testMode ? " testing" : saveError ? " error" : saving ? " saving" : dirtyCount ? " pending" : ""}`}
               title={testMode
