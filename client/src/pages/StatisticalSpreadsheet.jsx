@@ -27,6 +27,18 @@ function formatValue(value) {
   return String(value);
 }
 
+// Baris pembantu pada template Excel berisi deret angka negatif berurutan
+// (mis. -1, -2, -3, ...) pada kolom label. Baris ini bukan data statistik,
+// jadi tidak ditampilkan di tabel.
+function isSequenceArtifact(labelValues) {
+  const filled = (labelValues || [])
+    .map((value) => formatValue(value).trim())
+    .filter((value) => value !== "");
+  if (!filled.length) return false;
+  if (!/^-\d+$/.test(filled[0])) return false;
+  return filled.every((value) => /^-?\d+(?:\.\d+)?$/.test(value));
+}
+
 function yearNumber(cell) {
   const value = cell?.value;
   if (typeof value === "number" && Number.isInteger(value) && value >= 1800 && value <= 2199) return value;
@@ -249,6 +261,7 @@ function buildStructuredTables(sheet, cells, opts = {}) {
           cellsByKey.get(cellKey(rowNo, index + 1))?.value
         );
         if (!values.some((value) => formatValue(value).trim())) continue;
+        if (isSequenceArtifact(values)) continue;
         const kinds = new Set(rowCells.map((cell) => cell.kind));
         const typeLabel = kinds.has("formula")
           ? "Formula"
@@ -329,7 +342,8 @@ function buildStructuredTables(sheet, cells, opts = {}) {
 
   const identifierColumnCount = Math.min(...blocks.map((block) => block.startCol)) - 1;
 
-  return blocks.map((block) => {
+  return blocks
+    .map((block) => {
     const headerRows = new Set(block.headerRows);
     const headingRow = block.headerRows
       .map((rowNo) => ({
@@ -371,6 +385,7 @@ function buildStructuredTables(sheet, cells, opts = {}) {
       const labelValues = Array.from({ length: identifierColumnCount }, (_, index) =>
         cellsByKey.get(cellKey(rowNo, index + 1))?.value
       );
+      if (isSequenceArtifact(labelValues)) continue;
       const yearCells = Array.from(
         { length: effCount },
         (_, index) => cellsByKey.get(cellKey(rowNo, effStartCol + index))
@@ -412,7 +427,8 @@ function buildStructuredTables(sheet, cells, opts = {}) {
       columns,
       rows,
     };
-  });
+    })
+    .filter((table) => table.rows.length > 0);
 }
 
 function downloadCsv(sheet, cells) {
