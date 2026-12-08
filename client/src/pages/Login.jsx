@@ -1,13 +1,49 @@
 ﻿import React from "react";
 import { api } from "../api.js";
 import { useToast } from "../components/Toast.jsx";
-import AuthField from "../components/AuthField.jsx"; import Logo from "../components/Logo.jsx";
+import AuthField from "../components/AuthField.jsx";
+import Logo from "../components/Logo.jsx";
+import Modal from "../components/Modal.jsx";
 
 export default function Login({ onLogin, onSwitchToRegister }) {
   const toast = useToast();
   const [form, setForm] = React.useState({ email: "", password: "" });
   const [error, setError] = React.useState("");
   const [loading, setLoading] = React.useState(false);
+  const [creditOpen, setCreditOpen] = React.useState(false);
+  const [hintVisible, setHintVisible] = React.useState(false);
+  const logoClickCount = React.useRef(0);
+  const logoClickTimer = React.useRef(null);
+  const hintTimer = React.useRef(null);
+
+  React.useEffect(() => {
+    return () => {
+      window.clearTimeout(logoClickTimer.current);
+      window.clearTimeout(hintTimer.current);
+    };
+  }, []);
+
+  const handleLogoClick = () => {
+    logoClickCount.current += 1;
+    window.clearTimeout(logoClickTimer.current);
+
+    if (logoClickCount.current >= 10) {
+      logoClickCount.current = 0;
+      window.clearTimeout(hintTimer.current);
+      setHintVisible(false);
+      setCreditOpen(true);
+      return;
+    }
+
+    if (logoClickCount.current === 5) {
+      setHintVisible(true);
+      hintTimer.current = window.setTimeout(() => setHintVisible(false), 3000);
+    }
+
+    logoClickTimer.current = window.setTimeout(() => {
+      logoClickCount.current = 0;
+    }, 5000);
+  };
 
   const set = (key) => (e) => {
     setForm((f) => ({ ...f, [key]: e.target.value }));
@@ -41,7 +77,9 @@ export default function Login({ onLogin, onSwitchToRegister }) {
       <div className="auth-wrap">
         <div className="auth-hero">
           <div className="auth-brand">
-            <div className="brand-logo"><Logo size={40} /></div>
+            <button type="button" className="brand-logo auth-credit-trigger" onClick={handleLogoClick} aria-label="Informasi pengembang">
+              <Logo size={40} />
+            </button>
             <div className="auth-brand-text">
               <strong>SISNERLING</strong>
               <span>Sistem Neraca Lingkungan</span>
@@ -99,7 +137,9 @@ export default function Login({ onLogin, onSwitchToRegister }) {
         <div className="auth-col">
           <div className="auth-card">
             <div className="auth-brand">
-              <div className="brand-logo"><Logo size={40} /></div>
+              <button type="button" className="brand-logo auth-credit-trigger" onClick={handleLogoClick} aria-label="Informasi pengembang">
+                <Logo size={40} />
+              </button>
               <div className="auth-brand-text">
                 <strong>SISNERLING</strong>
                 <span>Sistem Neraca Lingkungan</span>
@@ -160,6 +200,17 @@ export default function Login({ onLogin, onSwitchToRegister }) {
           </div>
         </div>
       </div>
+      {creditOpen && (
+        <Modal title="Jejak Pengembang" onClose={() => setCreditOpen(false)} width="440px">
+          <p>SISNERLING dikembangkan oleh:</p>
+          <p><strong>Muhammad Adil Farakhan</strong> &amp; <strong>Muhammad Kevin</strong></p>
+        </Modal>
+      )}
+      {hintVisible && (
+        <div className="auth-easter-egg-hint" role="status" aria-live="polite">
+          Sebentar lagi kamu akan melihat easter egg!
+        </div>
+      )}
     </div>
   );
 }
