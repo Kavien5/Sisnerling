@@ -785,3 +785,155 @@ body.stat-dark-active .hamburger {
   border-color: #374151;
   color: #e5e7eb;
 }
+
+/* ==== Fitur disamakan dengan halaman Hasil Pengolahan LK Timber ==== */
+
+.stat-page .stat-test-active {
+  background: var(--stat-primary);
+  border-color: var(--stat-primary);
+  color: #fff;
+}
+
+.stat-test-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 13px;
+}
+
+.stat-dark .stat-test-banner {
+  border-color: #1e3a8a;
+  background: #172554;
+  color: #bfdbfe;
+}
+
+.stat-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 4px;
+}
+
+.stat-summary-card {
+  display: grid;
+  gap: 4px;
+  padding: 12px 16px;
+  border: 1px solid var(--stat-border);
+  border-radius: 10px;
+  background: var(--stat-surface);
+}
+
+.stat-summary-card span {
+  color: var(--stat-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.stat-summary-card strong {
+  color: var(--stat-text);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-formula-bar {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 40px minmax(0, 3fr);
+  gap: 6px;
+  align-items: stretch;
+  margin: 12px 0;
+  min-height: 44px;
+}
+
+.stat-formula-bar .stat-formula-cell-name,
+.stat-formula-bar .stat-formula-icon,
+.stat-formula-bar .stat-formula-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--stat-border);
+  border-radius: 10px;
+  background: var(--stat-surface);
+  color: var(--stat-text);
+  font-size: 13px;
+}
+
+.stat-formula-bar .stat-formula-cell-name {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stat-formula-bar .stat-formula-icon {
+  justify-content: center;
+  color: var(--stat-muted);
+  font-style: italic;
+  font-weight: 700;
+}
+
+.stat-formula-bar .stat-formula-icon.formula {
+  color: #1d4ed8;
+  background: var(--stat-formula);
+}
+
+.stat-formula-bar .stat-formula-value small {
+  color: var(--stat-muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.stat-formula-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 16px;
+  min-width: 0;
+  width: 100%;
+}
+
+.stat-formula-expr,
+.stat-formula-result {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stat-formula-expr {
+  flex: 1 1 260px;
+}
+
+.stat-formula-expr code {
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.stat-formula-result code {
+  color: var(--stat-text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-dark .stat-formula-expr code {
+  color: #9fc5ff;
+}
+
+.stat-structured-table td.stat-cell-selected {
+  outline: 2px solid var(--stat-primary);
+  outline-offset: -2px;
+  background: var(--stat-primary-soft);
+}

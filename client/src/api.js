@@ -271,6 +271,14 @@ export const api = {
     request(`/api/neraca/timber/hasil/${encodeURIComponent(sheet)}/${encodeURIComponent(year)}`, {
       method: "DELETE",
     }),
+  getTimberFormulas: () => request("/api/neraca/timber/formulas"),
+  saveTimberFormula: (body) =>
+    request("/api/neraca/timber/formula", { method: "PUT", body: JSON.stringify(body) }),
+  timberFormulaHistory: ({ sheet, tabel, field, year }) =>
+    request(
+      `/api/neraca/timber/formula/history?sheet=${encodeURIComponent(sheet)}` +
+        `&tabel=${encodeURIComponent(tabel)}&field=${encodeURIComponent(field)}&year=${encodeURIComponent(year)}`
+    ),
   createNeracaTask: (body) =>
     request("/api/neraca/tasks", { method: "POST", body: JSON.stringify(body) }),
   startNeracaTask: (id) => request(`/api/neraca/tasks/${id}/start`, { method: "POST" }),

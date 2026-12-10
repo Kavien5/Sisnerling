@@ -452,6 +452,37 @@ CREATE TABLE IF NOT EXISTS hasil_pengolahan_timber (
   FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Rumus kustom per sel LK Timber. Sel formula pada lembar regional (Tabel 1/2/3)
+-- dapat ditimpa admin lewat dialog "Ubah Rumus"; baris di sini menyimpan
+-- timpaan tersebut. Sel tanpa baris memakai rumus bawaan aplikasi.
+CREATE TABLE IF NOT EXISTS timber_formula_cells (
+  sheet VARCHAR(64) NOT NULL,
+  tabel VARCHAR(16) NOT NULL,
+  field VARCHAR(48) NOT NULL,
+  tahun INT NOT NULL,
+  formula LONGTEXT NOT NULL,
+  versi BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  updated_by INT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (sheet, tabel, field, tahun),
+  FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Riwayat perubahan rumus LK Timber (maksimal 5 entri terakhir ditampilkan).
+CREATE TABLE IF NOT EXISTS timber_formula_history (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  sheet VARCHAR(64) NOT NULL,
+  tabel VARCHAR(16) NOT NULL,
+  field VARCHAR(48) NOT NULL,
+  tahun INT NOT NULL,
+  old_formula LONGTEXT NULL,
+  new_formula LONGTEXT NULL,
+  changed_by INT NULL,
+  changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_timber_hist_cell (sheet, tabel, field, tahun),
+  FOREIGN KEY (changed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS neraca_hutan_state (
   state_key VARCHAR(64) NOT NULL PRIMARY KEY,
   state_json LONGTEXT NOT NULL,

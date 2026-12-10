@@ -1,0 +1,15 @@
+name: Sisnerling Config
+version: 1.0.0
+schema: v1
+
+models:
+  - name: OpenAgentic DeepSeek
+    provider: deepseek
+    model: deepseek-v4.1-flash
+    apiBase: https://openagentic.id/api/v1
+    apiKey: ${{ secrets.OPENAGENTIC_API_KEY }}
+    roles:
+      - chat
+      - edit
+      - apply
+      - autocomplete

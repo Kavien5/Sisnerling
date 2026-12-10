@@ -1,0 +1,169 @@
+/* Dialog "Ubah Rumus" — dipakai bersama halaman ber-mesin rumus spreadsheet. */
+
+.fx-loc {
+  display: inline-block;
+  margin-bottom: 12px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #1d4ed8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.fx-label {
+  display: block;
+  margin: 12px 0 6px;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.fx-current {
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.fx-input {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #1d2939;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.fx-input:focus {
+  outline: none;
+  border-color: #176b55;
+  box-shadow: 0 0 0 3px rgba(23, 107, 85, 0.14);
+}
+
+.fx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.fx-preview {
+  color: #176b55;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fx-note {
+  margin: 10px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fx-error {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid #fecdca;
+  border-radius: 8px;
+  background: #fff1f0;
+  color: #b42318;
+  font-size: 12.5px;
+}
+
+.fx-btn {
+  padding: 8px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #1d2939;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.fx-btn:hover:not(:disabled) {
+  border-color: #176b55;
+}
+
+.fx-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.fx-btn-primary {
+  border-color: #176b55;
+  background: #176b55;
+  color: #fff;
+  font-weight: 700;
+}
+
+.fx-btn-primary:hover:not(:disabled) {
+  background: #12563f;
+  border-color: #12563f;
+}
+
+.fx-btn-reset {
+  margin-left: auto;
+  border-color: #f1b7b3;
+  color: #b42318;
+}
+
+.fx-btn-small {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.fx-history {
+  margin-top: 18px;
+  border-top: 1px solid #e2e8f0;
+  padding-top: 6px;
+}
+
+.fx-history-empty {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 12.5px;
+}
+
+.fx-history-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px dashed #e2e8f0;
+}
+
+.fx-history-item:last-child {
+  border-bottom: 0;
+}
+
+.fx-history-item span {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow: hidden;
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fx-history-item small {
+  color: #94a3b8;
+  font-size: 11.5px;
+}

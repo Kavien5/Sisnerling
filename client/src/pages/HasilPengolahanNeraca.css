@@ -195,6 +195,15 @@
   text-align: right;
 }
 
+.hpn-root .timber-grid td.cell-formula-editable {
+  cursor: pointer;
+}
+
+.hpn-root .timber-grid td.cell-formula-editable:hover {
+  outline: 1px dashed var(--accent, #2563eb);
+  outline-offset: -2px;
+}
+
 .hpn-root .hpn-grid .formula-tag {
   font-size: 0.62rem;
 }

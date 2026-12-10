@@ -1,11 +1,21 @@
-import React from "react";
+﻿import React from "react";
 import { api } from "../api.js";
 import { canEditData, isAdmin } from "../auth.js";
 import { ensureCollabSocket } from "../collabSocket.js";
+import FormulaEditorDialog from "../components/FormulaEditorDialog.jsx";
 import Logo from "../components/Logo.jsx";
 import Modal from "../components/Modal.jsx";
 import TimberLogo from "../components/TimberLogo.jsx";
 import { useToast } from "../components/Toast.jsx";
+import {
+  EMPTY_TIMBER_VALUES,
+  TIMBER_VALUE_FIELDS,
+  buildTimberWorkbook,
+  defaultTimberFormula,
+  previewTimberFormula,
+  timberCellRef,
+  timberRowsFromGrid,
+} from "../neracaTimberFormulas.js";
 import {
   IconAlert,
   IconCheck,
@@ -38,27 +48,11 @@ function yearRange(start, end) {
   return Array.from({ length: Math.max(0, end - start + 1) }, (_, index) => start + index);
 }
 
-const FIELDS = [
-  "persediaanAwal",
-  "pertumbuhan",
-  "penanaman",
-  "konversiKerusakan",
-  "penebangan",
-  "bondRate",
-  "gos",
-  "moneterAwal",
-  "moneterPertumbuhan",
-  "moneterPenanaman",
-  "moneterKerusakan",
-  "moneterPenebangan",
-  "moneterRevaluasi",
-  "moneterAkhir",
-];
+// Daftar field & nilai awal berasal dari modul rumus agar halaman dan mesin
+// rumus memakai sumber yang sama.
+const FIELDS = TIMBER_VALUE_FIELDS;
 
-const EMPTY_VALUES = FIELDS.reduce((acc, field) => {
-  acc[field] = 0;
-  return acc;
-}, {});
+const EMPTY_VALUES = EMPTY_TIMBER_VALUES;
 
 const numberFormatters = {
   2: new Intl.NumberFormat("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
@@ -86,12 +80,6 @@ function formatFullNumber(value) {
   return String(Number(numeric.toPrecision(15)));
 }
 
-function discountFactor(rate, years) {
-  if (!Number.isFinite(years) || years <= 0) return 0;
-  if (rate === 0) return 1;
-  return (1 / years) * ((1 - Math.pow(1 + rate, -years)) / rate);
-}
-
 function physicalFromValues(values, previous) {
   const persediaanAkhir = round(
     values.persediaanAwal +
@@ -115,62 +103,6 @@ function physicalFromValues(values, previous) {
   };
 }
 
-function calculateRegional(valuesByYear, years) {
-  const rows = [];
-  years.forEach((year, index) => {
-    const previous = index > 0 ? rows[index - 1] : null;
-    const values = { ...EMPTY_VALUES, ...(valuesByYear.get(year) || {}) };
-    if (year > OPENING_STOCK_ENTRY_YEAR && previous) {
-      values.persediaanAwal = previous.fisik.persediaanAkhir;
-    }
-    const fisik = physicalFromValues(values, previous);
-    const resourceRent = (num(values.gos) * fisik.penebangan) / 1e6;
-    const umurCadangan = fisik.perkiraanCadangan;
-    const faktorDiskon = discountFactor(num(values.bondRate), umurCadangan);
-    const npv = resourceRent * umurCadangan * faktorDiskon;
-    const npvPerStok = fisik.persediaanAkhir > 0 ? (npv / fisik.persediaanAkhir) * 1e6 : 0;
-    const skala = npvPerStok / 1e6;
-    const moneter = previous
-      ? {
-          persediaanAwal: previous.npv.npv,
-          pertumbuhan: num(values.pertumbuhan) * skala,
-          penanaman: num(values.penanaman) * skala,
-          konversiKerusakan: num(values.konversiKerusakan) * skala,
-          penebangan: num(values.penebangan) * skala,
-          revaluasi:
-            ((npvPerStok - previous.npv.npvPerStok) * num(values.persediaanAwal)) /
-            1e6,
-          stokAkhir: npv,
-          unitRent: fisik.persediaanAkhir > 0 ? (npv / fisik.persediaanAkhir) * 1000 : 0,
-        }
-      : {
-          persediaanAwal: 0,
-          pertumbuhan: 0,
-          penanaman: 0,
-          konversiKerusakan: 0,
-          penebangan: 0,
-          revaluasi: 0,
-          stokAkhir: 0,
-          unitRent: 0,
-        };
-    rows.push({
-      year,
-      values,
-      fisik,
-      npv: {
-        bondRate: num(values.bondRate),
-        gos: num(values.gos),
-        resourceRent,
-        umurCadangan,
-        faktorDiskon,
-        npv,
-        npvPerStok,
-      },
-      moneter,
-    });
-  });
-  return rows;
-}
 
 function calculateNational(valuesByYear, regionalRows, years) {
   const regionalByYear = new Map();
@@ -391,6 +323,7 @@ function FormulaCell({
   onSelectCell,
   showFullNumbers = false,
   formula = "",
+  onEditFormula,
 }) {
   const isSelected = Boolean(cellId && selectedCellId === cellId);
   const selectCell = () => {
@@ -398,10 +331,29 @@ function FormulaCell({
   };
   return (
     <td
-      className={`cell-formula${isSelected ? " cell-selected" : ""}`}
-      title={formula ? `Rumus: ${formula}` : (title || "Dihitung otomatis (fx)")}
+      className={`cell-formula${isSelected ? " cell-selected" : ""}${
+        onEditFormula ? " cell-formula-editable" : ""
+      }`}
+      title={
+        onEditFormula
+          ? `Klik dua kali untuk mengubah rumus (admin). ${formula ? `Rumus: ${formula}` : ""}`.trim()
+          : formula
+            ? `Rumus: ${formula}`
+            : title || "Dihitung otomatis (fx)"
+      }
       onClick={selectCell}
+      onDoubleClick={onEditFormula ? () => onEditFormula() : undefined}
       onFocus={selectCell}
+      onKeyDown={
+        onEditFormula
+          ? (event) => {
+              if (event.key === "Enter" && event.altKey) {
+                event.preventDefault();
+                onEditFormula();
+              }
+            }
+          : undefined
+      }
       tabIndex={0}
     >
       {showFullNumbers ? formatFullNumber(value) : formatNumber(value, decimals)}{" "}
@@ -443,6 +395,10 @@ export default function HasilPengolahanNeraca({ user }) {
   const nextSharedYear = latestSharedYear === null ? null : latestSharedYear + 1;
   const [activeSheet, setActiveSheet] = React.useState(SHEETS[0].name);
   const [selectedCell, setSelectedCell] = React.useState(null);
+  const [formulaOverrides, setFormulaOverrides] = React.useState([]);
+  const [formulaDialog, setFormulaDialog] = React.useState(null);
+  const [formulaHistory, setFormulaHistory] = React.useState([]);
+  const [formulaHistoryLoading, setFormulaHistoryLoading] = React.useState(false);
   const [showFullNumbers, setShowFullNumbers] = React.useState(false);
   const [testMode, setTestMode] = React.useState(false);
   const [testRecords, setTestRecords] = React.useState([]);
@@ -556,8 +512,9 @@ export default function HasilPengolahanNeraca({ user }) {
     Promise.all([
       api.getTimberHasil(),
       api.neracaSpreadsheet().catch(() => ({ years: [] })),
+      api.getTimberFormulas().catch(() => ({ overrides: [] })),
     ])
-      .then(([response, stateResponse]) => {
+      .then(([response, stateResponse, formulaResponse]) => {
         if (!active) return;
         if (!Array.isArray(response.rows)) {
           throw new Error("Format data hasil Timber dari server tidak valid.");
@@ -568,6 +525,9 @@ export default function HasilPengolahanNeraca({ user }) {
           return pending ? { ...item, values: { ...item.values, ...pending.values } } : item;
         });
         setRecords(mergedRows);
+        setFormulaOverrides(
+          Array.isArray(formulaResponse && formulaResponse.overrides) ? formulaResponse.overrides : []
+        );
         setSharedYears(
           (Array.isArray(stateResponse.years) ? stateResponse.years : [])
             .map(Number)
@@ -636,13 +596,31 @@ export default function HasilPengolahanNeraca({ user }) {
     return result;
   }, [sourceRecords]);
 
+  const overridesBySheet = React.useMemo(() => {
+    const map = new Map();
+    formulaOverrides.forEach((override) => {
+      if (!override || !override.sheet) return;
+      if (!map.has(override.sheet)) map.set(override.sheet, new Map());
+      map
+        .get(override.sheet)
+        .set(`${override.table}.${override.field}.${override.year}`, override);
+    });
+    return map;
+  }, [formulaOverrides]);
+
   const regionalRows = React.useMemo(() => {
+    const byName = buildTimberWorkbook({
+      sheets: REGIONAL_SHEETS,
+      valuesBySheet,
+      years: regionalYears,
+      overridesBySheet,
+    });
     const result = {};
     REGIONAL_SHEETS.forEach((sheet) => {
-      result[sheet] = calculateRegional(valuesBySheet.get(sheet) || new Map(), regionalYears);
+      result[sheet] = timberRowsFromGrid({ byName, sheet, years: regionalYears, valuesBySheet });
     });
     return result;
-  }, [valuesBySheet, regionalYears]);
+  }, [valuesBySheet, regionalYears, overridesBySheet]);
 
   const nationalRows = React.useMemo(
     () => calculateNational(valuesBySheet.get("Rekap") || new Map(), regionalRows, nationalYears),
@@ -850,6 +828,130 @@ export default function HasilPengolahanNeraca({ user }) {
     scheduleAutosave();
   };
 
+  const defaultFormulaFor = React.useCallback(
+    (table, field, year) => {
+      const index = regionalYears.indexOf(Number(year));
+      if (index < 0) return "";
+      const rowNo = index + 2;
+      return defaultTimberFormula(table, field, rowNo, rowNo - 1, index === 0);
+    },
+    [regionalYears]
+  );
+
+  const formulaTextFor = (sheet, table, field, year) => {
+    const override =
+      overridesBySheet.get(sheet) &&
+      overridesBySheet.get(sheet).get(`${table}.${field}.${year}`);
+    if (override && override.formula) return `=${override.formula}`;
+    const base = defaultFormulaFor(table, field, year);
+    return base ? `=${base}` : "";
+  };
+
+  const openFormulaEditor = (table, field, year) => {
+    if (!canManage || testMode) return;
+    const sheet = activeSheet;
+    const yearValue = Number(year);
+    if (regionalYears.indexOf(yearValue) < 0) return;
+    const override =
+      overridesBySheet.get(sheet) &&
+      overridesBySheet.get(sheet).get(`${table}.${field}.${yearValue}`);
+    const defaultFormula = defaultFormulaFor(table, field, yearValue);
+    const tableLabel =
+      table === "fisik" ? "Tabel 1 (Fisik)" : table === "npv" ? "Tabel 2 (NPV)" : "Tabel 3 (Moneter)";
+    const cellRef = timberCellRef(sheet, table, field, yearValue, regionalYears);
+    setFormulaDialog({
+      sheet,
+      table,
+      field,
+      year: yearValue,
+      defaultFormula,
+      currentFormula: override ? override.formula : defaultFormula,
+      version: override ? Number(override.version) : 0,
+      location: `${sheet} · ${tableLabel} · ${yearValue}${cellRef ? ` · ${cellRef}` : ""}`,
+    });
+    setFormulaHistory([]);
+    setFormulaHistoryLoading(true);
+    api
+      .timberFormulaHistory({ sheet, tabel: table, field, year: yearValue })
+      .then((rows) => setFormulaHistory(Array.isArray(rows) ? rows : []))
+      .catch(() => setFormulaHistory([]))
+      .finally(() => setFormulaHistoryLoading(false));
+  };
+
+  const applySavedFormula = (saved) => {
+    setFormulaOverrides((previous) => {
+      const rest = previous.filter(
+        (item) =>
+          !(
+            item.sheet === saved.sheet &&
+            item.table === saved.tabel &&
+            item.field === saved.field &&
+            Number(item.year) === Number(saved.year)
+          )
+      );
+      if (!String(saved.formula || "").trim()) return rest;
+      return [
+        ...rest,
+        {
+          sheet: saved.sheet,
+          table: saved.tabel,
+          field: saved.field,
+          year: Number(saved.year),
+          formula: saved.formula,
+          version: Number(saved.version) || 1,
+          updatedAt: saved.updatedAt || null,
+        },
+      ];
+    });
+  };
+
+  const saveFormula = async (formula) => {
+    if (!formulaDialog) return;
+    const saved = await api.saveTimberFormula({
+      sheet: formulaDialog.sheet,
+      tabel: formulaDialog.table,
+      field: formulaDialog.field,
+      tahun: formulaDialog.year,
+      formula,
+      base_version: formulaDialog.version,
+    });
+    applySavedFormula(saved);
+    setFormulaDialog(null);
+    toast("Rumus sel berhasil disimpan.", "success");
+  };
+
+  const resetFormula = async () => {
+    if (!formulaDialog) return;
+    const saved = await api.saveTimberFormula({
+      sheet: formulaDialog.sheet,
+      tabel: formulaDialog.table,
+      field: formulaDialog.field,
+      tahun: formulaDialog.year,
+      formula: "",
+      base_version: formulaDialog.version,
+    });
+    applySavedFormula(saved);
+    setFormulaDialog(null);
+    toast("Rumus sel dikembalikan ke bawaan.", "success");
+  };
+
+  const previewFormula = (formula) => {
+    if (!formulaDialog) return { error: "Sel rumus tidak dikenali." };
+    return previewTimberFormula({
+      candidate: {
+        sheet: formulaDialog.sheet,
+        table: formulaDialog.table,
+        field: formulaDialog.field,
+        year: formulaDialog.year,
+        formula,
+      },
+      sheets: REGIONAL_SHEETS,
+      valuesBySheet,
+      years: regionalYears,
+      overridesBySheet,
+    });
+  };
+
   const renderRegional = () => (
     <>
       <Panel
@@ -878,13 +980,18 @@ export default function HasilPengolahanNeraca({ user }) {
                     <FormulaCell
                       key={column.key}
                       value={row.fisik.persediaanAwal}
-                      formula="=Persediaan Akhir(t-1)"
+                      formula={formulaTextFor(activeSheet, "fisik", "persediaanAwal", row.year)}
                       title={`Mengikuti Persediaan Akhir ${row.year - 1}`}
                       cellId={`fisik:${row.year}:${column.key}`}
                       cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
                       selectedCellId={selectedCell?.id}
                       onSelectCell={selectCell}
                       showFullNumbers={showFullNumbers}
+                      onEditFormula={
+                        canManage && !testMode
+                          ? () => openFormulaEditor("fisik", "persediaanAwal", row.year)
+                          : undefined
+                      }
                     />
                   ) : (
                     <InputCell
@@ -904,12 +1011,17 @@ export default function HasilPengolahanNeraca({ user }) {
                   <FormulaCell
                     key={column.key}
                     value={row.fisik[column.key]}
-                    formula={column.formula}
+                    formula={formulaTextFor(activeSheet, "fisik", column.key, row.year)}
                     cellId={`fisik:${row.year}:${column.key}`}
                     cellLabel={`${activeSheet} | Tabel 1 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
                     showFullNumbers={showFullNumbers}
+                    onEditFormula={
+                      canManage && !testMode
+                        ? () => openFormulaEditor("fisik", column.key, row.year)
+                        : undefined
+                    }
                   />
                 ))}
               </tr>
@@ -959,12 +1071,17 @@ export default function HasilPengolahanNeraca({ user }) {
                     key={column.key}
                     value={row.npv[column.key]}
                     decimals={column.key === "faktorDiskon" && activeSheet !== "Jati Jawa" ? 2 : column.decimals}
-                    formula={column.formula}
+                    formula={formulaTextFor(activeSheet, "npv", column.key, row.year)}
                     cellId={`npv:${row.year}:${column.key}`}
                     cellLabel={`${activeSheet} | Tabel 2 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
                     showFullNumbers={showFullNumbers}
+                    onEditFormula={
+                      canManage && !testMode
+                        ? () => openFormulaEditor("npv", column.key, row.year)
+                        : undefined
+                    }
                   />
                 ))}
               </tr>
@@ -995,12 +1112,17 @@ export default function HasilPengolahanNeraca({ user }) {
                   <FormulaCell
                     key={column.key}
                     value={row.moneter[column.key]}
-                    formula={column.formula}
+                    formula={formulaTextFor(activeSheet, "moneter", column.key, row.year)}
                     cellId={`moneter:${row.year}:${column.key}`}
                     cellLabel={`${activeSheet} | Tabel 3 | ${row.year} | ${column.label}`}
                     selectedCellId={selectedCell?.id}
                     onSelectCell={selectCell}
                     showFullNumbers={showFullNumbers}
+                    onEditFormula={
+                      canManage && !testMode
+                        ? () => openFormulaEditor("moneter", column.key, row.year)
+                        : undefined
+                    }
                   />
                 ))}
               </tr>
@@ -1351,7 +1473,7 @@ export default function HasilPengolahanNeraca({ user }) {
 
       <div className="ipn-dataset-bar hpn-toolbar">
         <span className="hpn-toolbar-note">
-          Sumber: <b>1. LK Kayu atau Timber (1).xlsx</b> — sheet {activeMeta.name} ({activeMeta.region}) — fokus {displayYears[0]}–{maxDisplayYear}
+          Sumber: <b>1. LK Kayu atau Timber (1).xlsx</b> — sheet {activeMeta.name} ({activeMeta.region}) — fokus {displayYears[0]}—{maxDisplayYear}
         </span>
         <span className="hpn-legend">
           <i className="legend-input" /> input manual
@@ -1414,6 +1536,21 @@ export default function HasilPengolahanNeraca({ user }) {
         renderRecapRegional()
       ) : (
         renderRecapNational()
+      )}
+
+      {formulaDialog && (
+        <FormulaEditorDialog
+          location={formulaDialog.location}
+          currentFormula={formulaDialog.currentFormula}
+          defaultFormula={formulaDialog.defaultFormula}
+          history={formulaHistory}
+          historyLoading={formulaHistoryLoading}
+          onPreview={previewFormula}
+          onSave={saveFormula}
+          onReset={resetFormula}
+          onClose={() => setFormulaDialog(null)}
+          note="Klik dua kali sel formula untuk membuka dialog ini. Rumus kosongkan untuk kembali ke bawaan. Perubahan dihitung di browser dan tersimpan di database."
+        />
       )}
 
       {addYearOpen && (

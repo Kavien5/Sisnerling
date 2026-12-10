@@ -34,6 +34,24 @@ const TIMBER_INPUT_FIELDS = [
   "moneterAkhir",
 ];
 
+// Sel formula pada lembar regional LK Timber yang boleh diubah admin lewat
+// dialog "Ubah Rumus". Harus sejalan dengan TIMBER_GRID_LAYOUT di
+// client/src/neracaTimberFormulas.js.
+const TIMBER_FORMULA_FIELDS = {
+  fisik: ["persediaanAwal", "persediaanAkhir", "perkiraanCadangan", "lajuPersediaanAkhir"],
+  npv: ["resourceRent", "umurCadangan", "faktorDiskon", "npv", "npvPerStok"],
+  moneter: [
+    "persediaanAwal",
+    "pertumbuhan",
+    "penanaman",
+    "konversiKerusakan",
+    "penebangan",
+    "revaluasi",
+    "stokAkhir",
+    "unitRent",
+  ],
+};
+
 // Teks label dari sel Excel: mendukung string, angka, richText, hyperlink, dan
 // hasil formula. String() biasa akan menghasilkan "[object Object]" untuk sel
 // berformat (mis. label "NPV per stok akhir (Rp/m3)" pada workbook Timber).
@@ -2115,6 +2133,174 @@ function createNeracaRouter({ onChange } = {}) {
         req,
       });
       res.json({ ok: true, sheet, year });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  // ===== Rumus kustom LK Timber (dialog "Ubah Rumus") =====
+  // Sel formula pada lembar regional dihitung di browser memakai mesin rumus
+  // spreadsheet; server hanya menyimpan timpaan rumus + riwayatnya.
+  router.get("/timber/formulas", async (_req, res) => {
+    try {
+      const [rows] = await pool.query(
+        `SELECT sheet, tabel, field, tahun, formula, versi, updated_by, updated_at
+           FROM timber_formula_cells
+          ORDER BY sheet, tabel, field, tahun`
+      );
+      res.json({
+        overrides: rows.map((row) => ({
+          sheet: row.sheet,
+          table: row.tabel,
+          field: row.field,
+          year: Number(row.tahun),
+          formula: row.formula,
+          version: Number(row.versi),
+          updatedBy: row.updated_by,
+          updatedAt: row.updated_at,
+        })),
+      });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.get("/timber/formula/history", requireRole("admin"), async (req, res) => {
+    try {
+      const sheet = String(req.query.sheet || "");
+      const tabel = String(req.query.tabel || "");
+      const field = String(req.query.field || "");
+      const year = Number(req.query.year);
+      if (!TIMBER_SHEETS.includes(sheet) || !Number.isInteger(year)) {
+        return res.status(400).json({ error: "Identitas sel Timber tidak valid" });
+      }
+      const [rows] = await pool.query(
+        `SELECT h.id, h.old_formula, h.new_formula, h.changed_at, u.nama AS changed_by_name
+           FROM timber_formula_history h
+           LEFT JOIN users u ON u.id = h.changed_by
+          WHERE h.sheet = ? AND h.tabel = ? AND h.field = ? AND h.tahun = ?
+          ORDER BY h.id DESC
+          LIMIT 5`,
+        [sheet, tabel, field, year]
+      );
+      res.json(
+        rows.map((row) => ({
+          id: Number(row.id),
+          oldFormula: row.old_formula,
+          newFormula: row.new_formula,
+          changedAt: row.changed_at,
+          changedByName: row.changed_by_name || null,
+        }))
+      );
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  router.put("/timber/formula", requireRole("admin"), async (req, res) => {
+    try {
+      const sheet = String((req.body && req.body.sheet) || "");
+      const tabel = String((req.body && req.body.tabel) || "");
+      const field = String((req.body && req.body.field) || "");
+      const year = Number(req.body && req.body.tahun);
+      const baseVersion = Number(req.body && req.body.base_version);
+
+      if (!REGIONAL_SHEETS.includes(sheet)) {
+        const err = new Error("Rumus hanya dapat diubah pada lembar regional LK Timber.");
+        err.status = 400;
+        throw err;
+      }
+      const allowedFields = TIMBER_FORMULA_FIELDS[tabel];
+      if (!allowedFields || !allowedFields.includes(field)) {
+        const err = new Error("Sel ini bukan sel formula yang dapat diubah.");
+        err.status = 400;
+        throw err;
+      }
+      if (!Number.isInteger(year) || year < 1900 || year > 2100) {
+        const err = new Error("Tahun sel rumus tidak valid.");
+        err.status = 400;
+        throw err;
+      }
+      if (field === "persediaanAwal" && year <= Number(OPENING_STOCK_ENTRY_YEAR)) {
+        const err = new Error("Persediaan Awal sampai 2020 adalah sel input, bukan sel formula.");
+        err.status = 400;
+        throw err;
+      }
+
+      // Rumus kosong berarti kembali ke rumus bawaan (baris timpaan dihapus).
+      const rawFormula = req.body && req.body.formula;
+      const newFormula = String(rawFormula ?? "").trim().replace(/^=/, "").trim();
+      if (newFormula.length > 4000) {
+        const err = new Error("Rumus terlalu panjang (maksimal 4000 karakter).");
+        err.status = 400;
+        throw err;
+      }
+
+      const [[existing]] = await pool.query(
+        `SELECT formula, versi FROM timber_formula_cells
+          WHERE sheet = ? AND tabel = ? AND field = ? AND tahun = ?`,
+        [sheet, tabel, field, year]
+      );
+      const currentVersion = existing ? Number(existing.versi) : 0;
+      if (Number.isSafeInteger(baseVersion) && baseVersion >= 0 && baseVersion !== currentVersion) {
+        return res.status(409).json({
+          error: "Rumus sel ini sudah diubah pengguna lain. Muat ulang halaman sebelum menyimpan.",
+          current: { formula: existing ? existing.formula : "", version: currentVersion },
+        });
+      }
+      const oldFormula = existing ? existing.formula : "";
+
+      if (!newFormula) {
+        if (!existing) {
+          return res.json({ sheet, tabel, field, year, formula: "", version: 0, removed: false });
+        }
+        await pool.query(
+          "DELETE FROM timber_formula_cells WHERE sheet = ? AND tabel = ? AND field = ? AND tahun = ?",
+          [sheet, tabel, field, year]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO timber_formula_cells (sheet, tabel, field, tahun, formula, versi, updated_by)
+           VALUES (?, ?, ?, ?, ?, 1, ?)
+           ON DUPLICATE KEY UPDATE formula = VALUES(formula), versi = versi + 1, updated_by = VALUES(updated_by)`,
+          [sheet, tabel, field, year, newFormula, req.user.id]
+        );
+      }
+
+      await pool.query(
+        `INSERT INTO timber_formula_history (sheet, tabel, field, tahun, old_formula, new_formula, changed_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [sheet, tabel, field, year, oldFormula || null, newFormula || null, req.user.id]
+      );
+
+      await logAudit({
+        userId: req.user.id,
+        action: "edit",
+        module: "timber",
+        description: newFormula
+          ? `Mengubah rumus LK Timber ${sheet} ${tabel}.${field} ${year}`
+          : `Mengembalikan rumus LK Timber ${sheet} ${tabel}.${field} ${year} ke bawaan`,
+        recordId: `${sheet}:${tabel}.${field}:${year}`,
+        oldData: { timberFormula: { sheet, tabel, field, year, formula: oldFormula || null } },
+        newData: { timberFormula: { sheet, tabel, field, year, formula: newFormula || null } },
+        req,
+      });
+      notifyTimberChange("formula");
+
+      const [[saved]] = await pool.query(
+        `SELECT formula, versi, updated_at FROM timber_formula_cells
+          WHERE sheet = ? AND tabel = ? AND field = ? AND tahun = ?`,
+        [sheet, tabel, field, year]
+      );
+      res.json({
+        sheet,
+        tabel,
+        field,
+        year,
+        formula: saved ? saved.formula : "",
+        version: saved ? Number(saved.versi) : 0,
+        updatedAt: saved ? saved.updated_at : null,
+      });
     } catch (err) {
       res.status(err.status || 500).json({ error: err.message });
     }

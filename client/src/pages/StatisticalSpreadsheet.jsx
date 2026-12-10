@@ -2,6 +2,7 @@ import React from "react";
 import { api } from "../api.js";
 import { ShareDialog } from "../components/CollabPanels.jsx";
 import Modal from "../components/Modal.jsx";
+import { colIndex, colName, evaluateGrid } from "../spreadsheet.js";
 import "./StatisticalSpreadsheet.css";
 
 const cellKey = (row, col) => `${row}:${col}`;
@@ -25,6 +26,72 @@ function formatValue(value) {
     return new Date(value.$date).toLocaleDateString("id-ID");
   }
   return String(value);
+}
+
+const compactNumberFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });
+
+// Tampilan ringkas (2 desimal) adalah default; tombol "Tampilkan Semua Angka"
+// memakai formatValue yang menampilkan presisi penuh seperti di halaman Timber.
+function formatCompactValue(value) {
+  if (value === null || value === undefined || value === "") return "";
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && value >= 1800 && value <= 2199) return String(value);
+    return compactNumberFormat.format(value);
+  }
+  return formatValue(value);
+}
+
+// Rumus yang menunjuk berkas lain ([1]Sheet!A1) tidak bisa dievaluasi di browser.
+function isExternalRef(formula) {
+  return /\[\d+\]/.test(String(formula || ""));
+}
+
+// Mode Uji Kosong menyusun ulang state workbook dari seluruh lembar modul agar
+// rumus antar-lembar tetap berjalan memakai mesin rumus yang sama dengan server.
+// Nilai sel input dikosongkan, nilai sel formula dihitung ulang di browser.
+function buildTestWorkbook(snapshots) {
+  const byName = {};
+  for (const entry of snapshots) {
+    const columns = Array.from({ length: entry.sheet.columns }, (_, index) => ({ key: colName(index) }));
+    const rows = Array.from({ length: entry.sheet.rows }, () => ({}));
+    for (const cell of entry.cells) {
+      const row = rows[cell.row - 1];
+      if (!row) continue;
+      const key = colName(cell.col - 1);
+      if (cell.kind === "input") row[key] = null;
+      else if (cell.kind === "formula" && cell.formula && !isExternalRef(cell.formula)) row[key] = `=${cell.formula}`;
+      else row[key] = cell.value;
+    }
+    byName[entry.sheet.name.toUpperCase()] = {
+      id: Number(entry.sheet.id),
+      nama: entry.sheet.name,
+      rows,
+      columns,
+    };
+  }
+  return byName;
+}
+
+function evaluateTestSheet(byName, sheetName) {
+  const state = byName ? byName[String(sheetName || "").toUpperCase()] : null;
+  if (!state) return new Map();
+  return evaluateGrid(state.rows, state.columns, byName, state.nama);
+}
+
+// Salin hasil evaluasi mode uji ke struktur sel lembar aktif (bentuk sama dengan
+// respons API: { row, col, ref, kind, value, formula }).
+function testCellsFromWorkbook(byName, sheetName, baseCells) {
+  const state = byName ? byName[String(sheetName || "").toUpperCase()] : null;
+  if (!state) return baseCells;
+  const computed = evaluateTestSheet(byName, sheetName);
+  return baseCells.map((cell) => {
+    if (cell.kind === "formula") {
+      const key = `${cell.row - 1}:${colName(cell.col - 1)}`;
+      return { ...cell, value: computed.has(key) ? computed.get(key) : cell.value };
+    }
+    const raw = state.rows[cell.row - 1]?.[colName(cell.col - 1)];
+    return { ...cell, value: raw === undefined ? null : raw };
+  });
 }
 
 // Baris pembantu pada template Excel berisi deret angka negatif berurutan
@@ -599,6 +666,13 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
   const cancelBlurSave = React.useRef(false);
   const [showAllSheets, setShowAllSheets] = React.useState(false);
   const [formulaEditor, setFormulaEditor] = React.useState(null);
+  // Fitur tampilan/uji yang disamakan dengan halaman Hasil Pengolahan LK Timber.
+  const [showFullNumbers, setShowFullNumbers] = React.useState(false);
+  const [selectedCell, setSelectedCell] = React.useState(null);
+  const [testMode, setTestMode] = React.useState(false);
+  const [testCells, setTestCells] = React.useState([]);
+  const [testWorkbook, setTestWorkbook] = React.useState(null);
+  const [testLoading, setTestLoading] = React.useState(false);
   const selectedModule = modules.find((module) => module.key === moduleKey);
   const selectedSheet = selectedModule?.sheets.find((sheet) => sheet.id === sheetMeta?.id);
   const canManage = user?.role === "admin";
@@ -666,6 +740,83 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
       loadSheet(sheetMeta.id);
     }
   }, [moduleKey, sheetMeta?.id, loadSheet, selectedModule]);
+
+  // ---- Mode Uji Kosong -------------------------------------------------
+  // Seluruh lembar modul diambil sekali, lalu nilai input dikosongkan dan
+  // formula dihitung ulang di browser. Tidak ada permintaan tulis ke server.
+  const enterTestMode = React.useCallback(async () => {
+    if (!selectedModule) return;
+    setTestLoading(true);
+    setError("");
+    setDrafts({});
+    setSelectedCell(null);
+    try {
+      const sheetList = selectedModule.sheets || [];
+      const snapshots = await Promise.all(
+        sheetList.map(async (sheet) => {
+          const result = await api.statisticalSheet(moduleKey, sheet.id);
+          return { sheet: result.sheet, cells: result.cells };
+        })
+      );
+      const workbook = buildTestWorkbook(snapshots);
+      setTestWorkbook(workbook);
+      const active = snapshots.find((entry) => entry.sheet.id === sheetMeta?.id) || snapshots[0];
+      if (active) {
+        setTestCells(testCellsFromWorkbook(workbook, active.sheet.name, active.cells));
+      } else {
+        setTestCells([]);
+      }
+      setTestMode(true);
+      setSaveState({ type: "saved", text: "Mode Uji Kosong aktif — perubahan tidak disimpan ke database" });
+    } catch (cause) {
+      setError(cause.message || "Mode uji gagal disiapkan.");
+      setTestWorkbook(null);
+      setTestCells([]);
+      setTestMode(false);
+    } finally {
+      setTestLoading(false);
+    }
+  }, [selectedModule, moduleKey, sheetMeta?.id]);
+
+  const exitTestMode = React.useCallback(() => {
+    setTestMode(false);
+    setTestWorkbook(null);
+    setTestCells([]);
+    setSelectedCell(null);
+    setDrafts({});
+    if (sheetMeta?.id) loadSheet(sheetMeta.id);
+  }, [sheetMeta?.id, loadSheet]);
+
+  // Saat berganti lembar di mode uji, sel aktif dihitung ulang dari workbook uji.
+  React.useEffect(() => {
+    if (!testMode || !testWorkbook || !sheetMeta?.name) return;
+    const state = testWorkbook[String(sheetMeta.name).toUpperCase()];
+    if (!state) {
+      setTestCells([]);
+      return;
+    }
+    const computed = evaluateTestSheet(testWorkbook, sheetMeta.name);
+    const base = [];
+    for (const [rowIndex, row] of state.rows.entries()) {
+      for (const [key, raw] of Object.entries(row || {})) {
+        if (raw === null || raw === undefined) continue;
+        const col = colIndex(key) + 1;
+        if (!col || Number.isNaN(col)) continue;
+        base.push({
+          row: rowIndex + 1,
+          col,
+          ref: `${key}${rowIndex + 1}`,
+          kind: typeof raw === "string" && raw.trim().startsWith("=") ? "formula" : "input",
+          value: computed.has(`${rowIndex}:${key}`) ? computed.get(`${rowIndex}:${key}`) : raw,
+          formula: typeof raw === "string" && raw.trim().startsWith("=") ? raw.trim().slice(1) : null,
+          version: null,
+          numberFormat: null,
+        });
+      }
+    }
+    setTestCells(base);
+    setSelectedCell(null);
+  }, [testMode, testWorkbook, sheetMeta?.name]);
 
   const setCellDraft = (key, value) => setDrafts((current) => ({ ...current, [key]: value }));
 
@@ -788,22 +939,45 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
 
   const visibleSheets = filterSheetsByGroup(selectedModule?.sheets || [], group);
   const shownSheets = showAllSheets ? visibleSheets : visibleSheets.slice(0, 6);
-  const structuredTables = sheetMeta ? buildStructuredTables(sheetMeta, cells, {
+  // Mode Uji Kosong memakai sel hasil hitung browser; mode normal memakai sel dari server.
+  const activeCells = testMode ? testCells : cells;
+  const structuredTables = sheetMeta ? buildStructuredTables(sheetMeta, activeCells, {
     minYear: fixedModuleKey === "neraca-mineral-energi" ? 2020 : moduleKey === 'neraca-hutan' ? 2015 : undefined,
     maxYear: fixedModuleKey === "neraca-mineral-energi" || moduleKey === 'neraca-hutan' ? 2024 : undefined,
   }) : [];
   const rawLatestYear = React.useMemo(() => {
-    if (!cells.length) return null;
-    const blocks = findYearBlocks(cells);
+    if (!activeCells.length) return null;
+    const blocks = findYearBlocks(activeCells);
     if (!blocks.length) return null;
     return Math.max(...blocks.map((b) => b.lastYear));
-  }, [cells]);
+  }, [activeCells]);
   const maxTahun = selectedModule?.maxTahun ?? null;
   const atMaxYear = !!(maxTahun && rawLatestYear !== null && rawLatestYear >= maxTahun);
-  const cellsByKey = React.useMemo(() => new Map(cells.map((cell) => [cellKey(cell.row, cell.col), cell])), [cells]);
+  const cellsByKey = React.useMemo(() => new Map(activeCells.map((cell) => [cellKey(cell.row, cell.col), cell])), [activeCells]);
+  // Sel yang sedang dipilih untuk formula bar (ref + rumus + nilai).
+  const selectedCellData = React.useMemo(() => {
+    if (!selectedCell) return null;
+    return cellsByKey.get(cellKey(selectedCell.row, selectedCell.col)) || selectedCell;
+  }, [selectedCell, cellsByKey]);
+  const showNumber = (value) => (showFullNumbers ? formatValue(value) : formatCompactValue(value));
+
+  // Ringkasan cepat: tahun yang tampil, jumlah lembar, dan sel terpilih.
+  const summary = React.useMemo(() => {
+    const years = structuredTables
+      .filter((table) => table.firstYear !== null)
+      .flatMap((table) => [table.firstYear, table.lastYear]);
+    const yearText = years.length ? `${Math.min(...years)}–${Math.max(...years)}` : "—";
+    const inputCount = activeCells.filter((cell) => cell.kind === "input").length;
+    const formulaCount = activeCells.filter((cell) => cell.kind === "formula").length;
+    return { yearText, inputCount, formulaCount };
+  }, [structuredTables, activeCells]);
 
   const handleFormulaSaved = async () => {
     setFormulaEditor(null);
+    if (testMode) {
+      setError("Perubahan rumus tidak tersedia saat Mode Uji Kosong aktif.");
+      return;
+    }
     setSaveState({ type: "saving", text: "Memperbarui nilai setelah perubahan rumus…" });
     setError("");
     if (sheetMeta?.id) await loadSheet(sheetMeta.id);
@@ -812,7 +986,7 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
 
   const renderFormulaContent = (formulaCell) => (
     <>
-      <span className="stat-formula-value">{formatValue(formulaCell.value)}</span>
+      <span className="stat-formula-value">{showNumber(formulaCell.value)}</span>
       <span className="stat-formula-badge" title="Dihitung otomatis">ƒ</span>
     </>
   );
@@ -850,11 +1024,43 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
           <button className="stat-secondary" onClick={() => setDarkMode((mode) => !mode)} aria-label="Ubah mode gelap">
             {darkMode ? "☀️" : "🌙"} Tema
           </button>
-          <button className="stat-secondary" onClick={exportCsv} disabled={!sheetMeta}>
+          <button
+            className="stat-secondary"
+            onClick={() => setShowFullNumbers((value) => !value)}
+            aria-pressed={showFullNumbers}
+            title="Tampilkan nilai dengan presisi penuh, bukan pembulatan 2 desimal"
+          >
+            {showFullNumbers ? "Sembunyikan Angka Panjang" : "Tampilkan Semua Angka"}
+          </button>
+          <button className="stat-secondary" onClick={exportCsv} disabled={!sheetMeta || testMode}>
             Unduh CSV
           </button>
-          {canManage && <button className="stat-secondary" onClick={openShares} disabled={!selectedModule}>Bagikan Modul</button>}
-          {canManage && <>
+          {access?.write && (
+            <button
+              className={`stat-secondary${testMode ? " stat-test-active" : ""}`}
+              onClick={() => (testMode ? exitTestMode() : enterTestMode())}
+              disabled={testLoading || !selectedModule}
+              title="Mode uji memakai data sementara di browser dan tidak mengubah database."
+            >
+              {testLoading ? "Menyiapkan…" : testMode ? "Keluar Mode Uji" : "Mode Uji Kosong"}
+            </button>
+          )}
+          <button
+            className="stat-secondary"
+            onClick={() => {
+              if (testMode) {
+                setSelectedCell(null);
+                setTestWorkbook((current) => (current ? { ...current } : current));
+                return;
+              }
+              if (sheetMeta?.id) loadSheet(sheetMeta.id);
+            }}
+            disabled={loading || testLoading}
+          >
+            Muat Ulang
+          </button>
+          {canManage && !testMode && <button className="stat-secondary" onClick={openShares} disabled={!selectedModule}>Bagikan Modul</button>}
+          {canManage && !testMode && <>
             <button
               className="stat-secondary"
               onClick={addYear}
@@ -873,6 +1079,65 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
         {saveState.text || "Perubahan tersimpan pada database"}
         {access && <span className="stat-access-label">{access.write ? "Dapat mengedit" : "Baca saja"}</span>}
       </div>
+
+      {testMode && (
+        <div className="stat-test-banner" role="status">
+          <strong>Mode Uji Kosong aktif.</strong>
+          <span>
+            Seluruh angka input dikosongkan dan formula dihitung ulang di browser. Tidak ada perubahan yang dikirim ke
+            database — keluar dari mode ini untuk kembali ke data asli.
+          </span>
+        </div>
+      )}
+
+      {selectedModule && (
+        <div className="stat-summary">
+          <div className="stat-summary-card">
+            <span>Rentang tahun tampil</span>
+            <strong>{summary.yearText}</strong>
+          </div>
+          <div className="stat-summary-card">
+            <span>Sel input</span>
+            <strong>{summary.inputCount.toLocaleString("id-ID")}</strong>
+          </div>
+          <div className="stat-summary-card">
+            <span>Sel formula</span>
+            <strong>{summary.formulaCount.toLocaleString("id-ID")}</strong>
+          </div>
+        </div>
+      )}
+
+      {sheetMeta && (
+        <div className="stat-formula-bar">
+          <div className="stat-formula-cell-name">
+            {selectedCellData ? `${sheetMeta.name}!${selectedCellData.ref || `${colName(selectedCellData.col - 1)}${selectedCellData.row}`}` : "—"}
+          </div>
+          <div className={`stat-formula-icon${selectedCellData?.kind === "formula" ? " formula" : ""}`} title={selectedCellData?.kind === "formula" ? "Sel formula" : "Sel input"}>
+            {selectedCellData?.kind === "formula" ? "ƒx" : "fx"}
+          </div>
+          <div className="stat-formula-value">
+            {!selectedCellData && <small>Pilih sel pada tabel untuk melihat rumus dan nilainya</small>}
+            {selectedCellData && (
+              <div className="stat-formula-detail">
+                <span className="stat-formula-expr">
+                  <small>{selectedCellData.kind === "formula" ? "Rumus" : "Nilai input"}</small>
+                  <code>
+                    {selectedCellData.kind === "formula"
+                      ? selectedCellData.formula
+                        ? `=${selectedCellData.formula}`
+                        : "—"
+                      : formatValue(selectedCellData.value) || "(kosong)"}
+                  </code>
+                </span>
+                <span className="stat-formula-result">
+                  <small>Hasil</small>
+                  <code>{showNumber(selectedCellData.value) || "(kosong)"}</code>
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {error && <div className="stat-error" role="alert">{error}</div>}
       {loading && <div className="stat-loading">Memuat tabel statistik…</div>}
@@ -1018,14 +1283,43 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
                           {row.yearCells.map((cell, index) => {
                             const colNo = table.startCol + index;
                             const key = cellKey(row.rowNo, colNo);
+                            const isSelected = selectedCell?.row === row.rowNo && selectedCell?.col === colNo;
                             const value = cell?.kind === "input" && key in drafts
                               ? drafts[key]
-                              : formatValue(cell?.value);
-                            const editable = cell?.kind === "input" && !!access?.write;
+                              : showNumber(cell?.value);
+                            // Mode Uji Kosong tidak pernah menulis ke database.
+                            const editable = cell?.kind === "input" && !!access?.write && !testMode;
+                            const baseClass = row.typeLabel === "Formula" || cell?.kind === "formula"
+                              ? "stat-formula-cell"
+                              : cell?.kind === "input"
+                                ? "stat-input-cell"
+                                : "";
                             return (
                               <td
                                 key={table.firstYear + index}
-                                className={row.typeLabel === "Formula" || cell?.kind === "formula" ? "stat-formula-cell" : cell?.kind === "input" ? "stat-input-cell" : ""}
+                                className={`${baseClass}${isSelected ? " stat-cell-selected" : ""}`}
+                                onClick={() => {
+                                  if (!cell) return;
+                                  setSelectedCell({
+                                    row: cell.row,
+                                    col: cell.col,
+                                    ref: cell.ref,
+                                    kind: cell.kind,
+                                    formula: cell.formula,
+                                    value: cell.value,
+                                  });
+                                }}
+                                onFocus={() => {
+                                  if (!cell) return;
+                                  setSelectedCell({
+                                    row: cell.row,
+                                    col: cell.col,
+                                    ref: cell.ref,
+                                    kind: cell.kind,
+                                    formula: cell.formula,
+                                    value: cell.value,
+                                  });
+                                }}
                               >
                                 {editable ? (
                                   <input
@@ -1054,12 +1348,15 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
                                     }}
                                     disabled={saving.has(key)}
                                   />
-                                ) : cell?.kind === "formula" && canManage ? (
+                                ) : cell?.kind === "formula" && canManage && !testMode ? (
                                   <button
                                     type="button"
                                     className="stat-formula-edit"
                                     title={`Ubah rumus ${sheetMeta.name}!${cell.ref}`}
-                                    onClick={() => setFormulaEditor(cell)}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      setFormulaEditor(cell);
+                                    }}
                                   >
                                     {renderFormulaContent(cell)}
                                   </button>
