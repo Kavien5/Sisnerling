@@ -570,8 +570,79 @@ async function initializeModuleFormulaValues(moduleKey) {
   );
 }
 
+// Rumus NPV mineral/energi membagi dengan kuantitas yang bisa nol (mis. sisa
+// periode ekstraksi atau cadangan di tanah). Engine mengevaluasi argumen IF
+// secara eager, jadi guard harus berada di dalam penyebut, bukan membungkus
+// seluruh PV/pembagian. Transformasi ini idempoten: rumus yang sudah dijaga
+// tidak cocok lagi dengan pola lama.
+function guardZeroDivisionFormula(formula, allowRatio) {
+  const pv = /^PV\(\s*([A-Za-z]+\d+)\s*,\s*([A-Za-z]+\d+)\s*,\s*-1\s*\/\s*\2\s*\)$/.exec(formula);
+  if (pv) {
+    const rate = pv[1];
+    const n = pv[2];
+    return `IF(${n}=0,0,PV(${rate},IF(${n}=0,1,${n}),-1/IF(${n}=0,1,${n})))`;
+  }
+  if (!allowRatio) return null;
+  const ratio = /^([A-Za-z]+\d+)\s*\/\s*([A-Za-z]+\d+)\s*\*\s*(\d+)$/.exec(formula);
+  if (!ratio) return null;
+  const numerator = ratio[1];
+  const denominator = ratio[2];
+  const multiplier = ratio[3];
+  return `IF(${denominator}=0,0,${numerator}/IF(${denominator}=0,1,${denominator})*${multiplier})`;
+}
+
+async function migrateMineralZeroDivisionGuards(module) {
+  if (module.key !== "neraca-mineral-energi") return;
+  const [priceRows] = await pool.query(
+    `SELECT c.sheet_id, c.row_no
+       FROM statistical_cells c JOIN statistical_sheets s ON s.id = c.sheet_id
+      WHERE s.module_key = ? AND c.nilai LIKE ?`,
+    [module.key, "%Price per unit of resource in the ground%"]
+  );
+  const priceRowKeys = new Set(priceRows.map((row) => `${row.sheet_id}:${row.row_no}`));
+  const [cells] = await pool.query(
+    `SELECT c.sheet_id, c.row_no, c.col_no, c.formula
+       FROM statistical_cells c JOIN statistical_sheets s ON s.id = c.sheet_id
+      WHERE s.module_key = ? AND c.jenis = 'formula'
+        AND c.formula IS NOT NULL AND c.formula <> ''`,
+    [module.key]
+  );
+  const updates = [];
+  for (const cell of cells) {
+    if (!cell.formula) continue;
+    const guarded = guardZeroDivisionFormula(
+      String(cell.formula),
+      priceRowKeys.has(`${cell.sheet_id}:${cell.row_no}`)
+    );
+    if (guarded && guarded !== cell.formula) updates.push([guarded, cell.sheet_id, cell.row_no, cell.col_no]);
+  }
+  if (!updates.length) return;
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    for (const [formula, sheetId, rowNo, colNo] of updates) {
+      await connection.query(
+        "UPDATE statistical_cells SET formula = ? WHERE sheet_id = ? AND row_no = ? AND col_no = ?",
+        [formula, sheetId, rowNo, colNo]
+      );
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  // Hash modul berubah karena formula berubah, sehingga kalkulasi ulang
+  // benar-benar dijalankan dan nilai #DIV/0! lama digantikan.
+  await initializeModuleFormulaValues(module.key);
+}
+
 async function initializeStatisticalWorkbooks() {
-  for (const module of MODULES) await seedModule(module);
+  for (const module of MODULES) {
+    await seedModule(module);
+    await migrateMineralZeroDivisionGuards(module);
+  }
 }
 
 function parseLocaleNumber(value) {
