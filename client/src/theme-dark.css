@@ -1,0 +1,88 @@
+/* ============================================================
+   Mode gelap global
+   ------------------------------------------------------------
+   Sebagian besar halaman dibangun dari warna terang yang sangat
+   beragam (ratusan kelas), sehingga area konten dibalik dengan
+   filter invert + hue-rotate agar seluruh permukaan ikut gelap
+   tanpa menyisakan blok putih. Halaman yang sudah punya tema
+   gelap native (Statistik, Input/Hasil Neraca) dikecualikan agar
+   tidak terkena pembalikan ganda.
+   ============================================================ */
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink-2);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.theme-toggle:hover {
+  background: var(--primary-50);
+  color: var(--primary-700);
+  border-color: var(--primary);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+html[data-theme="dark"] body {
+  background: #05070b;
+}
+
+html[data-theme="dark"] .main-area:not(.native-dark-surface) {
+  background: var(--bg);
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Jaga foto/avatar dan video tetap berwarna normal; kanvas grafik
+   sengaja ikut dibalik agar label gelapnya tetap terbaca di latar gelap. */
+html[data-theme="dark"] .main-area:not(.native-dark-surface) img,
+html[data-theme="dark"] .main-area:not(.native-dark-surface) video,
+html[data-theme="dark"] .auth-page img,
+html[data-theme="dark"] .toast-wrap img,
+html[data-theme="dark"] .layout > .overlay img {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Modal tingkat Layout berada di luar area konten sehingga perlu
+   dibalik sendiri; lapisan gelap overlay dibiarkan gelap. */
+html[data-theme="dark"] .layout > .overlay > .modal {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Halaman autentikasi dan maintenance tampil penuh layar. */
+html[data-theme="dark"] .auth-page,
+html[data-theme="dark"] .auth-loading,
+html[data-theme="dark"] .maint-user-page,
+html[data-theme="dark"] .maint-admin-page {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Toast berada di luar Layout. */
+html[data-theme="dark"] .toast-wrap {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Menu ribbon Excel dirender lewat portal ke body, di luar area konten. */
+html[data-theme="dark"] .ee-rb-pop,
+html[data-theme="dark"] .ee-mm-pop {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Tombol tema pada halaman bertema gelap native tidak ikut filter. */
+html[data-theme="dark"] .native-dark-surface .theme-toggle {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .native-dark-surface .theme-toggle:hover {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #64748b;
+}

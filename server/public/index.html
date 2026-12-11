@@ -5,8 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <title>SISNERLING - Sistem Neraca Lingkungan</title>
-    <script type="module" crossorigin src="/assets/index-CPAUIOBV.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-Dkd0YOv6.css">
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem("sisnerling_theme");
+          if (theme !== "dark" && theme !== "light") {
+            theme = localStorage.getItem("sisnerling_neraca_theme");
+          }
+          if (theme !== "dark" && theme !== "light") {
+            theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          }
+          document.documentElement.setAttribute("data-theme", theme);
+          document.documentElement.classList.add(theme === "dark" ? "theme-dark" : "theme-light");
+        } catch (error) {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-CIk9z3T4.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Di0wPTKn.css">
   </head>
   <body>
     <div id="root"></div>

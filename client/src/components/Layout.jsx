@@ -20,6 +20,8 @@ import {
   IconFileSpreadsheet,
   IconAlert,
   IconMessage,
+  IconMoon,
+  IconSun,
 } from "./Icons.jsx";
 import Modal from "./Modal.jsx";
 import Logo from "./Logo.jsx";
@@ -28,6 +30,7 @@ import MineralLogo from "./MineralLogo.jsx";
 import ProfileModal from "./ProfileModal.jsx";
 import { useToast } from "./Toast.jsx";
 import { roleLabel, isAdmin } from "../auth.js";
+import { useTheme } from "../theme.jsx";
 
 const NERACA_ICONS = {
   hutan: ({ size = 20 }) => (
@@ -602,6 +605,8 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
   const toast = useToast();
   const toastRef = React.useRef(toast);
   toastRef.current = toast;
+  const { theme, toggleTheme } = useTheme();
+  const nativeDarkSurface = ["statistik", "statistik-mineral-energi", "neraca-input", "neraca-hasil", "admin-hasil-neraca"].includes(page);
   const [open, setOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [unreadChatCount, setUnreadChatCount] = React.useState(0);
@@ -1117,7 +1122,7 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
         )}
       </aside>
 
-      <div className="main-area">
+      <div className={`main-area${nativeDarkSurface ? " native-dark-surface" : ""}`}>
         {maintenance?.active && isAdmin(user) && (
           <div className="maint-top-banner" role="alert">
             <span className="maint-top-dot" />
@@ -1139,6 +1144,15 @@ export default function Layout({ page, setPage, children, importedFiles, user, o
             <p>Data terhubung dengan MySQL</p>
           </div>
           <div className="topbar-right">
+            <button
+              type="button"
+              className="theme-toggle"
+              onClick={toggleTheme}
+              title={theme === "dark" ? "Ganti ke mode terang" : "Ganti ke mode gelap"}
+              aria-label={theme === "dark" ? "Ganti ke mode terang" : "Ganti ke mode gelap"}
+            >
+              {theme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
+            </button>
             {user && (
               <>
                 <div className="topbar-profile" onClick={() => setProfileOpen(true)} title="Lihat / ubah profil">

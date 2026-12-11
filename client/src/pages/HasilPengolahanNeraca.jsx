@@ -7,6 +7,7 @@ import Logo from "../components/Logo.jsx";
 import Modal from "../components/Modal.jsx";
 import TimberLogo from "../components/TimberLogo.jsx";
 import { useToast } from "../components/Toast.jsx";
+import { useTheme } from "../theme.jsx";
 import {
   EMPTY_TIMBER_VALUES,
   TIMBER_VALUE_FIELDS,
@@ -409,7 +410,7 @@ export default function HasilPengolahanNeraca({ user }) {
   const [lastSavedAt, setLastSavedAt] = React.useState(null);
   const [refreshKey, setRefreshKey] = React.useState(0);
   const [dirty, setDirty] = React.useState(() => new Set());
-  const [theme, setTheme] = React.useState(() => localStorage.getItem("sisnerling_neraca_theme") || "light");
+  const { theme, toggleTheme } = useTheme();
   const pendingSaves = React.useRef(new Map());
   const autosaveTimer = React.useRef(null);
   const savingRef = React.useRef(false);
@@ -418,14 +419,6 @@ export default function HasilPengolahanNeraca({ user }) {
     document.body.classList.toggle("stat-dark-active", theme === "dark");
     return () => document.body.classList.remove("stat-dark-active");
   }, [theme]);
-
-  const toggleTheme = () => {
-    setTheme((current) => {
-      const next = current === "dark" ? "light" : "dark";
-      localStorage.setItem("sisnerling_neraca_theme", next);
-      return next;
-    });
-  };
 
   const setRecords = React.useCallback((updater) => {
     const next = typeof updater === "function" ? updater(recordsRef.current) : updater;

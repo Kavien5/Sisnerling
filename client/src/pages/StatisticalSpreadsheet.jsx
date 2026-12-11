@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { ShareDialog } from "../components/CollabPanels.jsx";
 import Modal from "../components/Modal.jsx";
 import { colIndex, colName, evaluateGrid } from "../spreadsheet.js";
+import { useTheme } from "../theme.jsx";
 import "./StatisticalSpreadsheet.css";
 
 const cellKey = (row, col) => `${row}:${col}`;
@@ -660,7 +661,8 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
   const [saving, setSaving] = React.useState(new Set());
   const [saveState, setSaveState] = React.useState({ type: "idle", text: "Status penyimpanan belum tersedia" });
   const [error, setError] = React.useState("");
-  const [darkMode, setDarkMode] = React.useState(false);
+  const { theme, toggleTheme } = useTheme();
+  const darkMode = theme === "dark";
   const [showShares, setShowShares] = React.useState(false);
   const [shares, setShares] = React.useState([]);
   const cancelBlurSave = React.useRef(false);
@@ -1021,7 +1023,7 @@ export default function StatisticalSpreadsheet({ user, fixedModuleKey = "" }) {
           </p>
         </div>
         <div className="stat-actions">
-          <button className="stat-secondary" onClick={() => setDarkMode((mode) => !mode)} aria-label="Ubah mode gelap">
+          <button className="stat-secondary" onClick={toggleTheme} aria-label="Ubah mode gelap">
             {darkMode ? "☀️" : "🌙"} Tema
           </button>
           <button

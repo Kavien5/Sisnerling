@@ -4,6 +4,7 @@ import { getToken, getUser, canEditData } from "../auth.js";
 import { ensureCollabSocket } from "../collabSocket.js";
 import Modal from "../components/Modal.jsx";
 import { useToast } from "../components/Toast.jsx";
+import { useTheme } from "../theme.jsx";
 import {
   IconGrid,
   IconPlus,
@@ -436,7 +437,7 @@ export default function InputPengolahanNeraca() {
   const [includeHidden, setIncludeHidden] = React.useState(
     () => localStorage.getItem("sisnerling_neraca_include_hidden") !== "0"
   );
-  const [theme, setTheme] = React.useState(() => localStorage.getItem("sisnerling_neraca_theme") || "light");
+  const { theme, toggleTheme } = useTheme();
   const pendingCellUpdates = React.useRef(new Map());
   const saveChain = React.useRef(Promise.resolve());
   const fileInputRef = React.useRef(null);
@@ -564,12 +565,6 @@ export default function InputPengolahanNeraca() {
       clearInterval(interval);
     };
   }, [currentUser?.role]);
-
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    localStorage.setItem("sisnerling_neraca_theme", next);
-  };
 
   React.useEffect(() => {
     document.body.classList.toggle("stat-dark-active", theme === "dark");
